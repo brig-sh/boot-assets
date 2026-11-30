@@ -21,7 +21,7 @@
       "semanticCommitType": "ci"
     },
     {
-      "description": "Keep the guest kernel on the latest point release of its longterm series, in a pull request of its own that names it as the history does. A move to another series is made by hand. Every release is taken the day it lands rather than in the weekly batch, since nothing marks a security release when it lands. Merging it changes KVER only: the bundles take the new kernel once it is published from main and its digests are recorded in PINS.",
+      "description": "Keep the guest kernel on the latest point release of its longterm series, in a pull request of its own that names it as the history does. A move to another series is made by hand. Every release is taken the day it lands rather than in the weekly batch, since nothing marks a security release when it lands. Merging it publishes the new kernel and then the bundles that carry it, with no further step.",
       "matchDepNames": ["linux"],
       "matchFileNames": ["PINS"],
       "allowedVersions": "/^6\\.18\\./",

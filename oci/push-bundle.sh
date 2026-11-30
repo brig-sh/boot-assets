@@ -10,12 +10,15 @@
 # explicit tag per platform costs the consumer one string concatenation and
 # fails loudly instead of silently.
 #
-#   ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>   immutable, enforced
-#   ghcr.io/brig-sh/boot-assets:<os>-<arch>             moving, tracks latest
+#   ghcr.io/brig-sh/boot-assets:<version>-<commit>-<os>-<arch>  immutable, one per commit
+#   ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>           immutable, the first
+#                                                               commit at that version
+#   ghcr.io/brig-sh/boot-assets:<os>-<arch>                     moving, tracks latest
 #
-# "immutable, enforced" and not merely "immutable": this script now refuses to
-# push a version tag that already exists. Bump VERSION, or say ALLOW_OVERWRITE=1
-# and mean it.
+# Every merge to main publishes, so a run that finds its commit's tag already
+# there has nothing to do and stops; and the version tag is set once, by the
+# first commit at that VERSION, and never moved. ALLOW_OVERWRITE=1 replaces the
+# commit's tag and moves the version tag; say it only when you mean it.
 #
 # darwin-arm64 and linux-arm64 carry the same bytes today: the guest is Linux on
 # both, and the kernel enables the PCI and MMIO virtio transports so one build
@@ -37,7 +40,10 @@
 #   e.g. ./push-bundle.sh darwin-arm64 dist/arm64 v0.1.0
 #
 # Env: COSIGN_SIGN=1      sign the pushed digest (keyless)
-#      ALLOW_OVERWRITE=1  replace an existing :<version>-<os>-<arch> tag
+#      ALLOW_OVERWRITE=1  replace the commit's tag and move the version tag
+#      KERNEL_DIGEST, KERNEL_REF, KERNEL_INPUTS
+#                         the published kernel the bundle carries, recorded in
+#                         bundle.json (set by build-assets.yml)
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -72,6 +78,9 @@ if [ "${COSIGN_SIGN:-0}" = "1" ]; then
   command -v cosign >/dev/null || { echo "ERROR: cosign is required when COSIGN_SIGN=1" >&2; exit 1; }
 fi
 
+commit="${GITHUB_SHA:-$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || echo unknown)}"
+short="${commit:0:7}"
+
 cd "$dist"
 for f in "$kernel_file" container-initrd KVER; do
   [ -s "$f" ] || { echo "ERROR: $dist/$f is missing or empty" >&2; exit 1; }
@@ -84,7 +93,14 @@ cat > bundle.json <<EOF
   "schemaVersion": 1,
   "platform": "$platform",
   "version": "$version",
-  "kernel": { "file": "$kernel_file", "version": "$(cat KVER)" },
+  "commit": "$commit",
+  "kernel": {
+    "file": "$kernel_file",
+    "version": "$(cat KVER)",
+    "ref": "${KERNEL_REF:-}",
+    "digest": "${KERNEL_DIGEST:-}",
+    "inputs": "${KERNEL_INPUTS:-}"
+  },
   "sources": {
     "urunc": { "repo": "$URUNC_REPO", "ref": "$URUNC_REF" }
   }
@@ -93,33 +109,35 @@ EOF
 
 ref="$REGISTRY/$REPO"
 
-# Refuse to republish a version tag that already exists.
-#
-# :$version-$platform is documented as immutable and consumers are told to pin
-# it, but nothing enforced that -- a second dispatch at the same VERSION simply
-# moved it, and the bundle someone pinned last week silently became a different
-# bundle with a valid signature over its new contents. Bumping VERSION is the
-# normal answer; ALLOW_OVERWRITE=1 is the escape hatch for the case where the
-# previous push half-failed and you genuinely mean to replace it.
+# One immutable tag per commit. A run that finds it already there has nothing
+# to do: the same commit was published, by an earlier run or by the other
+# trigger (a push to main and the kernel publish it waits for both start this).
 #
 # A registry that is unreachable or refuses auth looks the same as an absent
 # tag here. That is acceptable only because the push immediately after would
-# fail for the same reason: this can wave through an overwrite it should have
-# caught, but it cannot cause one on its own.
+# fail for the same reason.
+commit_tag="$version-$short-$platform"
 if [ "${ALLOW_OVERWRITE:-0}" != "1" ] &&
-   oras manifest fetch "$ref:$version-$platform" --descriptor >/dev/null 2>&1; then
-  echo "ERROR: $ref:$version-$platform already exists." >&2
-  echo "       That tag is immutable by contract -- consumers pin it. Bump VERSION," >&2
-  echo "       or re-run with ALLOW_OVERWRITE=1 if you really mean to replace it." >&2
-  exit 1
+   oras manifest fetch "$ref:$commit_tag" --descriptor >/dev/null 2>&1; then
+  echo ">> $ref:$commit_tag is already published, nothing to do"
+  exit 0
+fi
+# The version tag names the first commit at that VERSION and never moves, so
+# a consumer pinning it keeps the bundle it pinned.
+tags="$commit_tag,$platform"
+if [ "${ALLOW_OVERWRITE:-0}" = "1" ] ||
+   ! oras manifest fetch "$ref:$version-$platform" --descriptor >/dev/null 2>&1; then
+  tags="$tags,$version-$platform"
 fi
 
-echo ">> pushing $ref:$version-$platform (and :$platform)"
+echo ">> pushing $ref:{${tags}}"
 oras push \
-  "$ref:$version-$platform,$platform" \
+  "$ref:$tags" \
   --artifact-type "$ARTIFACT_TYPE" \
   --annotation "org.opencontainers.image.source=https://github.com/brig-sh/boot-assets" \
   --annotation "org.opencontainers.image.version=$version" \
+  --annotation "org.opencontainers.image.revision=$commit" \
+  --annotation "sh.brig.hull-assets.kernel-digest=${KERNEL_DIGEST:-}" \
   --annotation "sh.brig.hull-assets.platform=$platform" \
   --annotation "sh.brig.hull-assets.kernel-version=$(cat KVER)" \
   --annotation "sh.brig.hull-assets.urunc-ref=$URUNC_REF" \
@@ -130,8 +148,8 @@ oras push \
 
 # Resolve what we just pushed, by digest.
 #
-# Resolved through :$version-$platform, the tag the overwrite guard above just
-# established is ours, and never through :$platform. :$platform is a moving
+# Resolved through :$commit_tag, the tag the guard above just established is
+# ours, and never through :$platform. :$platform is a moving
 # tag by design -- it tracks the latest release -- so a concurrent publish can
 # move it between the push and this line, and we would then sign a bundle this
 # run did not produce. The two tags carry the same manifest at the instant of
@@ -141,9 +159,9 @@ oras push \
 # name for this bundle, it is what a signature has to be made over, and it is
 # what a consumer records so that a later fetch of the same tag can be told
 # apart from this one.
-digest="$(oras manifest fetch "$ref:$version-$platform" --descriptor | jq -r .digest)"
+digest="$(oras manifest fetch "$ref:$commit_tag" --descriptor | jq -r .digest)"
 if [ -z "$digest" ] || [ "$digest" = "null" ]; then
-  echo "ERROR: could not resolve the digest of $ref:$version-$platform after pushing it" >&2
+  echo "ERROR: could not resolve the digest of $ref:$commit_tag after pushing it" >&2
   exit 1
 fi
 
@@ -176,4 +194,4 @@ fi
 # again would look for it one level deeper than it is.
 echo "$platform $ref@$digest" >> pushed-digests.txt
 
-echo ">> OK. $ref:$version-$platform ($digest)"
+echo ">> OK. $ref:$commit_tag ($digest)"

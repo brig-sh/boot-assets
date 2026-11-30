@@ -51,10 +51,11 @@ Two properties of that file are contracts, not preferences:
 ## Registry layout
 
 ```
-ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>              immutable
-ghcr.io/brig-sh/boot-assets:<os>-<arch>                        moving, tracks latest
-ghcr.io/brig-sh/guest-kernel:<profile>-<arch>-<kver>-<commit>  immutable
-ghcr.io/brig-sh/guest-kernel:<profile>-<arch>                  moving
+ghcr.io/brig-sh/boot-assets:<version>-<commit>-<os>-<arch>      immutable, every commit on main
+ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>               immutable, first commit at a version
+ghcr.io/brig-sh/boot-assets:<os>-<arch>                         moving, tracks main
+ghcr.io/brig-sh/guest-kernel:<profile>-<arch>-<kver>-i<inputs>  immutable, one per kernel inputs
+ghcr.io/brig-sh/guest-kernel:<profile>-<arch>                   moving
 ```
 
 Both are signed with cosign, keylessly, by the workflow that published them.
@@ -77,11 +78,12 @@ keys keep the names the runtimes already read.
 
 Platforms are `darwin-arm64`, `linux-arm64` and `linux-amd64`.
 
-`<commit>` is the first seven hex digits of the commit `build-kernel.yml` ran
-on. A change to the kernel configuration keeps the kernel version, so the
-version alone does not name one build. `build-kernel.yml` refuses to push a tag
-that already exists, unless the dispatch sets `allow_overwrite`.
-`minimal-arm64-6.12.95` and `minimal-x86_64-6.12.95` predate the commit suffix.
+`<commit>` is the first seven hex digits of the commit the bundle was built
+from. `<inputs>` is the kernel's inputs hash: a change to the kernel
+configuration keeps the kernel version, so the version alone does not name one
+build, and a change that does not touch the kernel keeps the hash and reuses
+the kernel already published. `bundle.json` in each bundle names the kernel by
+tag and digest.
 
 `darwin-arm64` and `linux-arm64` carry the same bytes at the moment. The guest
 is Linux on both, and the kernel has the PCI *and* MMIO virtio transports built
@@ -206,11 +208,13 @@ refuses to exec.
 `github.com/urunc-dev/urunc` at, and `URUNC_REF` in community-images'
 `images/agent.mk`. Bump all three together; `ci/check-pin-coherence.sh` checks.
 
-`KERNEL_DIGEST_ARM64` and `KERNEL_DIGEST_X86_64` pin the kernel the bundles
-carry, by the digest of its `guest-kernel` artifact. `build-assets.yml` checks
-the signature on that digest before it bundles the kernel. A new kernel takes
-two steps: publish it with `build-kernel.yml`, then record its digests here in
-a change that also bumps `VERSION`.
+Nothing is published by hand. Every change merged to `main` publishes:
+`build-kernel.yml` builds and signs the kernel when its inputs changed (the tag
+carries their hash, `kernel/inputs-hash.sh`), and `build-assets.yml` pulls the
+kernel for its tree by that tag, checks the signature, and publishes the
+bundles. A kernel bump is one commit, `KVER` and `KVER_SHA256`; the bundle
+follows once the kernel is published. `bundle.json` in every bundle records the
+commit and the kernel's digest.
 
 Renovate opens the `KVER` bump for every release of the longterm series the
 kernel follows, and keeps the SHA-pinned actions current. The urunc and urunit

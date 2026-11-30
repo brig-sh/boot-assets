@@ -1,0 +1,105 @@
+# Upstream sources the boot assets are built from.
+#
+# Everything here is pinned to an exact commit. The bundle hull downloads has to
+# match the runtime that consumes it -- the initrd payload layout is a contract
+# between build-container-initrd.sh and urunc's AugmentInitrdForContainerBoot,
+# and the agent wire protocol is a contract between urunit-agent and hull's exec
+# path. A floating branch would let those drift apart between a hull release and
+# an asset rebuild, and the failure shows up as a guest that boots and then
+# refuses to exec.
+#
+# URUNC_REF must stay equal to the commit hull's go.mod pins in its
+#   require github.com/urunc-dev/urunc <pseudo-version>
+# line, and to URUNC_REF in community-images' images/agent.mk, which is what
+# compiles the urunit-agent into every published guest image. Three places,
+# one commit; bump them together, in the same change on all three sides.
+#
+# ci/check-pin-coherence.sh enforces that, on every push and pull request here
+# and once a day besides. It used to be a request in this comment, and
+# community-images spent a while on a floating branch on a different line.
+#
+# Sourced by the build scripts and by the workflows. Shell syntax, no spaces
+# around "=", values unquoted.
+
+# urunc-dev/urunc -- the runtime side of the container-initrd contract: the
+# layout of the initrd, and urunit.conf, which urunc writes as NUL-terminated
+# records (the command one ARC/ARV record per argument). Nothing here is built
+# from it any more: the exec agent is urunit's own. feat/linux-hvi-v050 is the
+# v0.5 stack on urunc main, and its packaging/container-initrd/urunit.pin names
+# the URUNIT_REF below; ci/check-pin-coherence.sh holds the two together.
+URUNC_REPO=https://github.com/urunc-dev/urunc
+URUNC_BRANCH=feat/linux-hvi-v050
+URUNC_REF=5c6bc7060d4f6d33b0d4e8fd388f9f04cc88510b
+
+# NOFireAI/urunit -- the static C binary that is the whole initrd: the early
+# init (Linux /init, macOS /vz-init, including the overlay root on a read-only
+# and a writable disk), the PID 1 supervisor, and the exec agent. The
+# application runs as the supervisor's child, so its exit reaps, syncs and
+# powers the VM off instead of panicking the kernel with "Attempted to kill
+# init!". It also stops the application on the ACPI power button.
+#
+# A stack branch, not main: the single binary has not landed on main yet. Move
+# this to main once it has.
+URUNIT_REPO=https://github.com/NOFireAI/urunit
+URUNIT_BRANCH=stack/10-acpi-power-button
+URUNIT_REF=48a61bd480eb57871204523312127b06d0a05363
+
+# Guest kernel. 6.18 LTS.
+#
+# KVER_SHA256 is the sha256 of linux-$KVER.tar.xz as kernel.org publishes it,
+# and build-kernel.sh refuses to extract a tarball that does not match. Before
+# this existed the build fetched the tarball over TLS and extracted it
+# unchecked, which meant the signature we make over the finished bundle
+# attested bytes of unverified origin: a mirror, a cache or anything holding
+# that connection could have chosen the kernel we ship and the signature would
+# still have verified, because a signature says who built something, never
+# what went into it.
+#
+# build-kernel.sh also checks linux-$KVER.tar.sign, the stable maintainer's
+# signature over the uncompressed tarball, against the key in
+# kernel/keys/kernel-stable-signers.asc (Greg Kroah-Hartman's stable release
+# signing key, 647F28654894E3BD457199BE38DBBDC86092693E). The digest pins one
+# artifact and is reviewable in the diff that bumps it; the signature shows a
+# stable maintainer released that artifact. The key is in the repo, so the
+# build fetches nothing but the tarball and its signature.
+#
+# Renovate (.github/renovate.json) opens the bump as a pull request for every
+# release of the 6.18 series, KVER and KVER_SHA256 together, with the digest
+# from kernel.org's sha256sums.asc. The pull request's kernel build checks the
+# signature, so a digest that is not a signed release fails there.
+KVER=6.18.64
+KVER_SHA256=020d45510c539972e6f14c5c71566878d3b7ef56fb082b3e09134f2ebaade562
+
+# The kernels the bundles carry, one per guest arch: the manifest digest of a
+# ghcr.io/brig-sh/guest-kernel artifact that build-kernel.yml published.
+# build-assets.yml pulls exactly these and checks their signatures, so a new
+# kernel reaches a bundle only through a commit that changes these lines.
+#
+# Publishing a kernel does not change them. Record them after a build-kernel.yml
+# dispatch with push=true, from the tag it printed:
+#
+#   oras resolve ghcr.io/brig-sh/guest-kernel:minimal-<arch>-<kver>-<commit>
+#
+# So a kernel bump is two commits: KVER and KVER_SHA256 above, then, once the
+# kernel is published from main, these digests. Between the two the bundles
+# still carry the old kernel, and build-assets.yml refuses to publish one.
+KERNEL_DIGEST_ARM64=sha256:07bc7054f95e05902dcb4fd7e467a90ed85729316057386b6e66181f3ec194a8
+KERNEL_DIGEST_X86_64=sha256:fc335d8b04ad4c0108c20ada237648a3178e17e688e3339dabc501625ba580f4
+
+# The Rust toolchain, for a kernel built with Rust support: a variant that asks
+# for CONFIG_RUST=y in an EXTRA_CONFIG fragment (kernel/example does). The build
+# then compiles in the official Rust image for RUST_CHANNEL, which must be the
+# version in its tag, instead of debian:bookworm-slim. It is the bookworm
+# variant, so gcc, binutils and pahole are those of the stock builder. The
+# kernel's Rust bindings need libclang 15 or newer (scripts/min-tool-version.sh
+# llvm), and build-kernel.sh installs bookworm's libclang-16-dev for them.
+# bindgen-cli is built from source at BINDGEN_VERSION. The image is pinned to
+# its per-arch manifest digest, since the tag moves with each image rebuild;
+# re-record them when the channel moves with
+#
+#   docker buildx imagetools inspect rust:<RUST_CHANNEL>-slim-bookworm
+RUST_CHANNEL=1.95.0
+BINDGEN_VERSION=0.72.1
+RUST_IMAGE=rust:1.95.0-slim-bookworm
+RUST_IMAGE_DIGEST_AMD64=sha256:6f9e63259f12e1e599296f5ecfed2bae46de4af0ee0525dd8b89c046e236d5c5
+RUST_IMAGE_DIGEST_ARM64=sha256:d81582a30689ffafaa04e2a9e117d39cc5032cb12eee8d6a5f26b1f215c1e3e8

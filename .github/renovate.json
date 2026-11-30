@@ -1,0 +1,58 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "configMigration": true,
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":gitSignOff",
+    ":semanticCommits"
+  ],
+  "prHourlyLimit": 5,
+  "labels": ["dependencies"],
+  "commitMessageLowerCase": "never",
+  "commitBodyTable": true,
+  "schedule": ["before 5am on monday"],
+  "rebaseWhen": "conflicted",
+  "packageRules": [
+    {
+      "description": "Keep the SHA-pinned actions bumped, in one pull request.",
+      "matchManagers": ["github-actions"],
+      "groupName": "github-actions",
+      "semanticCommitType": "ci"
+    },
+    {
+      "description": "Keep the guest kernel on the latest point release of its longterm series, in a pull request of its own that names it as the history does. A move to another series is made by hand. Every release is taken the day it lands rather than in the weekly batch, since nothing marks a security release when it lands. Merging it changes KVER only: the bundles take the new kernel once it is published from main and its digests are recorded in PINS.",
+      "matchDepNames": ["linux"],
+      "matchFileNames": ["PINS"],
+      "allowedVersions": "/^6\\.18\\./",
+      "semanticCommitType": "chore",
+      "semanticCommitScope": "pins",
+      "commitMessageAction": "Move",
+      "commitMessageTopic": "the guest kernel",
+      "commitMessageExtra": "to {{newVersion}}",
+      "schedule": ["at any time"],
+      "prConcurrentLimit": 0
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Keep KVER and its tarball digest in PINS bumped together; the digest line follows the version line.",
+      "managerFilePatterns": ["/^PINS$/"],
+      "matchStrings": ["KVER=(?<currentValue>\\S+)\\nKVER_SHA256=(?<currentDigest>[0-9a-f]{64})"],
+      "depNameTemplate": "linux",
+      "datasourceTemplate": "custom.linux-kernel",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "customDatasources": {
+    "linux-kernel": {
+      "description": "Read the kernel releases and their tarball digests from the checksum list kernel.org publishes for the v6.x directory.",
+      "defaultRegistryUrlTemplate": "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc",
+      "format": "plain",
+      "transformTemplates": [
+        "{ \"releases\": releases[$contains(version, /^[0-9a-f]{64}  linux-[0-9]+\\.[0-9]+\\.[0-9]+\\.tar\\.xz$/)].( $v := $replace($substringAfter(version, \"  linux-\"), \".tar.xz\", \"\"); { \"version\": $v, \"digest\": $substring(version, 0, 64), \"changelogUrl\": \"https://cdn.kernel.org/pub/linux/kernel/v6.x/ChangeLog-\" & $v } ) }"
+      ]
+    }
+  }
+}

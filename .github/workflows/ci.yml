@@ -1,0 +1,108 @@
+name: CI
+
+# The cheap checks, on every push and PR.
+#
+# shellcheck covers the build scripts.
+#
+# The assemble job builds the initrd end to end without the kernel: it is the
+# part that changes often, it takes under two minutes, and it is where the
+# interesting failures live (a link that stopped being installed, a urunit
+# built for the wrong arch, an initrd that someone gzipped).
+#
+# The pins job checks the urunc commit against hull and community-images. It
+# lives here because this is where the contract is written down (see PINS) and
+# because this workflow runs on every push and pull request with no paths
+# filter. The daily schedule is the other half: two of the three pins live
+# elsewhere, so drift has to be caught on a clock as well as on a change here.
+#
+# Every job runs on the brig-sh self-hosted runners, and none of them runs for
+# a pull request from a fork: those pods are privileged and share the node's
+# kernel. A maintainer pushes a fork's change to a branch here to test it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: shellcheck
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: kvm-dind-2604-amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Pinned rather than apt's, which lags and disagrees: 0.9 flags SC2015 on
+      # constructs 0.11 accepts, so an unpinned lint passes on a developer's
+      # machine and fails here for reasons that are not about the code.
+      - name: Install shellcheck
+        env:
+          SHELLCHECK_VERSION: v0.11.0
+        run: |
+          set -euo pipefail
+          url="https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/shellcheck-$SHELLCHECK_VERSION.linux.$(uname -m).tar.xz"
+          curl -fsSL "$url" | tar -xJ
+          sudo install "shellcheck-$SHELLCHECK_VERSION/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
+      - name: Lint the build scripts
+        run: shellcheck -x kernel/*.sh initrd/*.sh urunit/*.sh oci/*.sh ci/*.sh
+      # actionlint runs shellcheck over the run: blocks too, which is why it
+      # comes after the install above. Verified by sha256 before extracting.
+      - name: Lint the workflows
+        env:
+          ACTIONLINT_VERSION: 1.7.7
+          ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+
+  pins:
+    name: urunc pin coherence
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: kvm-dind-2604-amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # GITHUB_TOKEN so the contents API is called authenticated. Both repos it
+      # reads are public, but an unauthenticated caller shares a per-IP limit
+      # with every other job on the runner, and a check that fails on somebody
+      # else's rate limit teaches people to ignore it.
+      - name: Check PINS against hull and community-images
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./ci/check-pin-coherence.sh
+
+  assemble:
+    name: assemble initrd (${{ matrix.arch }})
+    # Native runner per architecture: urunit is compiled with musl inside an
+    # Alpine container for the guest arch, and the brig-sh runner sets have
+    # native arm64 nodes.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.arch == 'arm64' && 'kvm-dind-2604-arm64' || 'kvm-dind-2604-amd64' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # build-urunit.sh bind-mounts mktemp directories into docker, and the
+      # daemon runs in the dind sidecar, which shares only the work volume
+      # with this container.
+      - name: Keep temp dirs on the work volume
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install cpio
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends cpio
+      - name: Build urunit and the initrd
+        run: |
+          ./urunit/build-urunit.sh "${{ matrix.arch }}" "dist/${{ matrix.arch }}/urunit"
+          URUNIT="dist/${{ matrix.arch }}/urunit" \
+            ./initrd/build-container-initrd.sh "${{ matrix.arch }}" \
+              "dist/${{ matrix.arch }}/container-initrd" \
+              "dist/${{ matrix.arch }}/payload"

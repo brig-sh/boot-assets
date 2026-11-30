@@ -1,0 +1,7 @@
+# Labels of the brig-sh self-hosted runner sets, so actionlint does not flag
+# them as unknown. Each label is one ARC scale set on the Ubuntu 26.04 runner
+# image, with a docker daemon in a sidecar for the kernel and urunit builds.
+self-hosted-runner:
+  labels:
+    - kvm-dind-2604-amd64
+    - kvm-dind-2604-arm64

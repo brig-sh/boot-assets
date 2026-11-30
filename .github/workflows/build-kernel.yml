@@ -1,0 +1,260 @@
+name: Build kernel
+
+# Build the guest kernel for both architectures and publish each one to GHCR as
+# an OCI artifact.
+#
+# The kernel is split out from Build assets because it is the only expensive
+# part: a cold build is 15-40 minutes, while the agent and the initrd together
+# take under two. Publishing the kernel separately means a change to
+# the init scripts or a bump of the pinned urunc rebuilds the bundle in minutes
+# and reuses the kernel that is already in the registry.
+#
+# build-kernel.sh hard-gates the required built-ins, that BTF was generated, the
+# boot magic and a size cap, so a broken .config or a DWARF leak (the ~400MB
+# failure mode) fails here rather than shipping a kernel that panics on
+# mount_root in a customer's guest.
+#
+# - PRs touching the kernel build validate both architectures and push nothing.
+# - A manual dispatch with push=true publishes ghcr.io/brig-sh/guest-kernel.
+#   GHCR needs no extra secret: the built-in GITHUB_TOKEN has packages: write.
+
+on:
+  pull_request:
+    paths:
+      - "kernel/**"
+      - "PINS"
+      - ".github/workflows/build-kernel.yml"
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Guest architecture to build"
+        type: choice
+        options: [all, arm64, x86_64]
+        default: all
+      profile:
+        description: "Kernel profile"
+        type: choice
+        options: [minimal, desktop]
+        default: minimal
+      push:
+        description: "Push to ghcr.io/brig-sh/guest-kernel"
+        type: boolean
+        default: false
+      allow_overwrite:
+        description: "Replace an existing :<profile>-<arch>-<kver>-<commit> tag (normally: dispatch from a new commit)"
+        type: boolean
+        default: false
+
+# This workflow publishes too, and the same argument applies: :<profile>-<arch>
+# is a moving tag, so two overlapping dispatches would race on it and one of
+# them would lose. Publishes queue and are never cancelled; pull requests group
+# per ref and are.
+concurrency:
+  group: >-
+    build-kernel-${{ github.event_name == 'workflow_dispatch'
+      && 'publish' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: write
+  # The kernel is signed here now, so this job needs an OIDC token. Without
+  # it the kernel was the one unsigned artifact in the chain -- and
+  # build-assets.yml pulled it by a moving tag and copied it into the bundle
+  # that IS signed, so the bundle signature vouched for bytes nobody had
+  # checked. A signature that covers something it never verified is worse
+  # than no signature: it is the same claim with a stronger voice.
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io/brig-sh
+  KERNEL_REPO: guest-kernel
+
+jobs:
+  select:
+    name: select architectures
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: kvm-dind-2604-amd64
+    outputs:
+      arches: ${{ steps.pick.outputs.arches }}
+    steps:
+      - id: pick
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.arch }}" != "all" ]; then
+            echo 'arches=["${{ inputs.arch }}"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'arches=["arm64","x86_64"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build (${{ matrix.arch }})
+    needs: select
+    # Native runner per architecture: build-kernel.sh compiles inside a Debian
+    # container for the target platform, so an emulated runner would turn a
+    # 30-minute build into an all-day one.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.arch == 'arm64' && 'kvm-dind-2604-arm64' || 'kvm-dind-2604-amd64' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.select.outputs.arches) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Digits in the character class, not just letters: the digest pins are
+      # named KVER_SHA256 / BUSYBOX_SHA256, and [A-Z_]+ skipped them silently.
+      # A pin that does not reach the build is a pin that verifies nothing.
+      - name: Read pins
+        run: grep -E '^[A-Z0-9_]+=' PINS >> "$GITHUB_ENV"
+
+      # ccache persists across runs, so a rebuild after a config change is
+      # minutes rather than the cold 15-40.
+      - name: Cache ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: kbuild-${{ matrix.arch }}-${{ inputs.profile || 'minimal' }}-${{ hashFiles('kernel/build-kernel.sh', 'PINS') }}
+          restore-keys: kbuild-${{ matrix.arch }}-${{ inputs.profile || 'minimal' }}-
+
+      - name: Build kernel
+        env:
+          ARCH: ${{ matrix.arch }}
+          PROFILE: ${{ inputs.profile || 'minimal' }}
+          OUT: ${{ github.workspace }}/dist
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: bash kernel/build-kernel.sh
+
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-kernel-${{ matrix.arch }}
+          path: |
+            dist/Image
+            dist/bzImage
+            dist/vmlinux
+            dist/config
+            dist/config.diff
+            dist/KVER
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Set up oras
+        if: github.event_name == 'workflow_dispatch' && inputs.push
+        uses: oras-project/setup-oras@005458ad77f1c8facd38a094e4af2e69e5607ff4 # v2.0.2
+
+      - name: Push kernel to GHCR
+        if: github.event_name == 'workflow_dispatch' && inputs.push
+        env:
+          PROFILE: ${{ inputs.profile || 'minimal' }}
+          ARCH: ${{ matrix.arch }}
+          ALLOW_OVERWRITE: ${{ inputs.allow_overwrite && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          oras login ghcr.io -u "${{ github.actor }}" -p "${{ github.token }}"
+          KVER=$(cat dist/KVER)
+          if [ "$ARCH" = arm64 ]; then KERNEL_FILE=Image; else KERNEL_FILE=bzImage; fi
+          # The immutable tag names the commit the kernel was built from. A
+          # .config change keeps KVER, so a tag keyed on KVER alone would move.
+          TAG="$PROFILE-$ARCH-$KVER-${GITHUB_SHA:0:7}"
+          if [ "$ALLOW_OVERWRITE" != 1 ] &&
+             oras manifest fetch "$REGISTRY/$KERNEL_REPO:$TAG" --descriptor >/dev/null 2>&1; then
+            echo "ERROR: $REGISTRY/$KERNEL_REPO:$TAG already exists." >&2
+            echo "       Dispatch from a new commit, or set allow_overwrite to replace it." >&2
+            exit 1
+          fi
+          cd dist
+          # Immutable tag first, moving tag second, both on the same manifest.
+          # The ELF vmlinux rides in this artifact and not in the bundle:
+          # push-bundle.sh names the bundle's layers one by one, so the boot
+          # bundle hull and brig fetch stays a kernel and an initrd, and a
+          # consumer that wants the ELF (an introspector resolving symbols, a
+          # PVH boot) pulls this artifact by the digest PINS records.
+          oras push \
+            "$REGISTRY/$KERNEL_REPO:$TAG,$PROFILE-$ARCH" \
+            --artifact-type application/vnd.nofire.hull-kernel.v1 \
+            --annotation "org.opencontainers.image.source=https://github.com/brig-sh/boot-assets" \
+            --annotation "sh.brig.hull-kernel.version=$KVER" \
+            --annotation "sh.brig.hull-kernel.profile=$PROFILE" \
+            --annotation "sh.brig.hull-kernel.arch=$ARCH" \
+            "$KERNEL_FILE:application/vnd.nofire.hull-assets.kernel" \
+            vmlinux:application/vnd.nofire.hull-kernel.vmlinux \
+            config:text/plain \
+            KVER:text/plain
+
+          # Resolve through the IMMUTABLE tag, never the moving one: between
+          # the push above and this line the moving tag can be re-pointed, and
+          # signing whatever it resolves to then would sign somebody else's
+          # bytes. push-bundle.sh reasons through the same race and does the
+          # same thing.
+          DIGEST="$(oras resolve "$REGISTRY/$KERNEL_REPO:$TAG")"
+          echo "kernel $REGISTRY/$KERNEL_REPO:$TAG digest: $DIGEST"
+          echo "KERNEL_DIGEST=$DIGEST" >> "$GITHUB_ENV"
+
+      - name: Sign the kernel
+        if: github.event_name == 'workflow_dispatch' && inputs.push
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v2.5.3
+
+      - name: cosign sign the pushed digest
+        if: github.event_name == 'workflow_dispatch' && inputs.push
+        env:
+          PROFILE: ${{ inputs.profile || 'minimal' }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "$REGISTRY/$KERNEL_REPO@$KERNEL_DIGEST"
+          # Prove it verifies with the identity a consumer would use, here,
+          # while the job still knows what it published. An identity that only
+          # gets exercised by consumers is one nobody notices breaking.
+          cosign verify \
+            --certificate-identity-regexp \
+              "^https://github\\.com/brig-sh/boot-assets/\\.github/workflows/build-kernel\\.yml@refs/heads/main$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$REGISTRY/$KERNEL_REPO@$KERNEL_DIGEST" >/dev/null
+
+  example:
+    name: example variant (${{ matrix.arch }})
+    # The EXTRA_CONFIG and EXTRA_SRC extension points, exercised with the
+    # example under kernel/example: Rust support, one Rust driver built in,
+    # modules off. build-kernel.sh fails if the driver links nothing into the
+    # kernel. Pull requests only, and nothing is pushed.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.arch == 'arm64' && 'kvm-dind-2604-arm64' || 'kvm-dind-2604-amd64' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read pins
+        run: grep -E '^[A-Z0-9_]+=' PINS >> "$GITHUB_ENV"
+
+      - name: Cache ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: kbuild-${{ matrix.arch }}-example-${{ hashFiles('kernel/**', 'PINS') }}
+          restore-keys: kbuild-${{ matrix.arch }}-example-
+
+      - name: Build the example variant
+        env:
+          ARCH: ${{ matrix.arch }}
+          PROFILE: minimal
+          EXTRA_CONFIG: ${{ github.workspace }}/kernel/example/example.config
+          EXTRA_SRC: ${{ github.workspace }}/kernel/example/example_hello
+          OUT: ${{ github.workspace }}/dist
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: bash kernel/build-kernel.sh
+
+      - name: Upload the variant config
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: example-kernel-${{ matrix.arch }}
+          path: |
+            dist/config
+            dist/config.diff
+            dist/EXTRA
+          if-no-files-found: error
+          retention-days: 7

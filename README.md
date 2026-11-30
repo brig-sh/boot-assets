@@ -1,0 +1,232 @@
+# boot-assets
+
+To boot an OCI image that was never built to be a guest, something has to
+supply a kernel and an initrd. The image cannot: it carries neither, and we
+deliberately do not let it nominate a file on the host. So it is the runtime's
+job to bring them, and this repo is where they are built.
+
+We build two things per guest architecture -- the Linux kernel and the generic
+container-boot initrd -- and publish them to GHCR as an OCI artifact per host
+platform. [hull](https://github.com/brig-sh/hull)
+and [brig](https://github.com/brig-sh/brig) fetch the bundle for the host they
+are running on and point the boot annotations at it.
+
+## What is in a bundle
+
+| File | What it is |
+| --- | --- |
+| `Image` / `bzImage` | The guest kernel. `Image` on arm64, `bzImage` on x86_64, which is how the runtimes look it up |
+| `container-initrd` | The generic boot initrd -- one static `urunit`, with `init`, `vz-init` and `urunit-agent` as links to it, in an uncompressed cpio |
+| `KVER`, `bundle.json` | Kernel version, and the provenance of everything else |
+
+That is the whole bundle, and the list is deliberately short. Everything that
+goes into it is here: the kernel config and its gates
+(`kernel/build-kernel.sh`), the initrd assembly (`initrd/`, `urunit/`), the
+pins and the workflows that publish. `make kernel` and `make initrd` rebuild
+either from a clone. `urunit` is not a
+layer of its own: it travels inside `container-initrd`, which is where the guest
+takes it from. A loose second copy would be two artifacts that have to agree,
+with only the initrd's copy actually booting.
+
+The interesting one is `container-initrd`. The kernel is handed it as `rdinit`,
+and urunit, under the name the runtime boots (`/vz-init` for hull, `/init` on
+Linux), mounts the image's root -- virtiofs, or an overlay on a read-only and a
+writable disk -- switches to it, and runs the image's command as its child. The
+image itself is never rebuilt or modified. The same binary is the exec agent
+inside the guest, which is what makes `hull exec` work against a stock image,
+and it stops the application on the VM's ACPI power button.
+
+Two properties of that file are contracts, not preferences:
+
+- It stays **uncompressed**. hull appends the container's argv, environment and
+  network identity to a private copy of it at run time, and concatenated cpio
+  archives only work because the kernel's initramfs loader walks them in
+  sequence. A gzipped initrd would accept the append and boot without it.
+- It holds `/urunit` and the links `/init`, `/vz-init` and `/urunit-agent` to
+  it, the layout of urunc's `packaging/container-initrd` at `URUNC_REF`. urunit
+  picks its role from the name it runs under.
+
+`build-container-initrd.sh` checks both before it writes anything.
+
+## Registry layout
+
+```
+ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>              immutable
+ghcr.io/brig-sh/boot-assets:<os>-<arch>                        moving, tracks latest
+ghcr.io/brig-sh/guest-kernel:<profile>-<arch>-<kver>-<commit>  immutable
+ghcr.io/brig-sh/guest-kernel:<profile>-<arch>                  moving
+```
+
+Both are signed with cosign, keylessly, by the workflow that published them.
+To check a bundle before you boot it:
+
+```
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/brig-sh/boot-assets/\.github/workflows/build-assets\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/brig-sh/boot-assets:linux-arm64
+```
+
+The certificate names the workflow and the commit it ran on, and the run's
+logs are public. For the kernel, use `build-kernel.yml` and
+`ghcr.io/brig-sh/guest-kernel`.
+
+The media types (`application/vnd.nofire.hull-assets.*`,
+`application/vnd.nofire.hull-kernel.*`) and the `sh.brig.hull-*` annotation
+keys keep the names the runtimes already read.
+
+Platforms are `darwin-arm64`, `linux-arm64` and `linux-amd64`.
+
+`<commit>` is the first seven hex digits of the commit `build-kernel.yml` ran
+on. A change to the kernel configuration keeps the kernel version, so the
+version alone does not name one build. `build-kernel.yml` refuses to push a tag
+that already exists, unless the dispatch sets `allow_overwrite`.
+`minimal-arm64-6.12.95` and `minimal-x86_64-6.12.95` predate the commit suffix.
+
+`darwin-arm64` and `linux-arm64` carry the same bytes at the moment. The guest
+is Linux on both, and the kernel has the PCI *and* MMIO virtio transports built
+in, so one build serves Vz, hvi and QEMU. They are separate tags so that the two
+can diverge later without any consumer changing what it asks for.
+
+The `guest-kernel` artifact holds more than the bundle takes from it: the boot
+image (`Image` or `bzImage`), the ELF `vmlinux` with its DWARF stripped and its
+symbol table and `.BTF` kept, the exact `config`, and `KVER`. The bundle carries
+the boot image and the initrd alone. A consumer that reasons about the running
+kernel from outside, an introspector resolving symbols and struct layouts, or a
+VMM that boots an ELF through PVH, pulls `guest-kernel` at the digest `PINS`
+records and gets the same kernel the bundle boots.
+
+One artifact per platform rather than one multi-platform index, because
+`oras manifest index create` takes each child's platform from its config blob,
+and an OCI artifact has an empty config. The descriptors come out with no
+platform and a platform-matching client resolves nothing. A tag per platform
+costs the consumer one string concatenation and fails loudly instead.
+
+## Building
+
+```
+make bundle ARCH=arm64          # kernel + initrd (and the agent it needs) into dist/arm64
+make initrd ARCH=arm64          # just the initrd (and the agent it needs)
+make push PLATFORM=darwin-arm64 # push dist/arm64 as the darwin-arm64 bundle
+make lint
+```
+
+The kernel is the only slow part -- 15 to 40 minutes cold, minutes with a warm
+ccache. Everything else takes well under two, which is why CI publishes the
+kernel separately (`build-kernel.yml`) and the bundles pull back the digest
+`PINS` records (`build-assets.yml`). A change to the init scripts, or a bump of
+the pinned urunc, does not rebuild a kernel that would come out byte-identical.
+
+`build-kernel.sh` hard-gates the built-ins the boot path needs, that BTF was
+generated, the boot magic and a size cap, and for the minimal profile that the
+dropped drivers stay dropped. A `.config` that silently demotes `VIRTIO_FS` to
+`=m`, or a build that leaks DWARF into the shipped image (the ~400MB failure
+mode), fails here rather than in someone's guest.
+
+### Kernel profiles
+
+`PROFILE` picks the kernel, with `make kernel PROFILE=desktop` or the `profile`
+input of `build-kernel.yml`:
+
+- `minimal` is the default, and the kernel every bundle carries. It is a
+  headless guest with only the virtual hardware a VMM presents. The
+  physical-machine drivers `defconfig` builds in are switched off: GPUs, sound,
+  USB, HID, Wi-Fi, Ethernet NICs, SATA, laptop platform drivers, and on arm64
+  every SoC platform.
+- `desktop` is opt-in. It adds virtio-gpu, USB HID and evdev for a Wayland GUI
+  guest, and keeps `defconfig`'s hardware drivers.
+
+Both carry container networking, the memory and BPF cgroup controllers,
+virtio-rng, BTF, and the tracing built-ins an eBPF producer attaches to (the
+function tracer and syscall tracepoints, kprobes, the BPF JIT and the BPF LSM,
+which is also in the boot-time LSM list). Those are inert until a program is
+loaded, which takes root in the guest; they are there so one kernel serves the
+stock guest and an introspected one.
+
+### Variants
+
+A variant is a profile plus config fragments and driver sources of your own,
+built by the same script and held to the same gates:
+
+```
+make kernel EXTRA_CONFIG=my.config EXTRA_SRC=path/to/mydriver
+make kernel-example             # the example in kernel/example
+```
+
+- `EXTRA_CONFIG` is a colon-separated list of fragments, applied after the
+  profile. `CONFIG_X=y` lines must come out `=y`; `CONFIG_X=n` and
+  `# CONFIG_X is not set` lines must come out unset. `=m` is refused, since the
+  guest has no modprobe. A fragment can turn on what the profile turns off, but
+  cannot turn off what every kernel here needs.
+- `EXTRA_SRC` is a colon-separated list of driver directories, each with a
+  `Kconfig` and a `Kbuild`. Each is copied into the tree as `drivers/<name>`
+  before configuration, and the build fails if it links nothing into the
+  kernel.
+
+A fragment with `CONFIG_RUST=y` builds in the Rust image `PINS` names, with the
+bindgen and libclang the kernel's Rust support needs. A fragment that turns
+`MODULES` off drops what the profile would have built as modules. The build
+writes `EXTRA` beside the kernel: each fragment and source directory with its
+sha256.
+
+`kernel/example` is the minimal kernel with Rust, one Rust driver built in and
+modules off. CI builds it on both architectures for every pull request that
+touches the kernel build, and publishes nothing.
+
+## Fetching
+
+hull and brig fetch the bundle themselves when the assets are not on disk. To do
+it by hand -- seeding a machine, pinning a version, or checking what the registry
+is actually serving:
+
+```
+./oci/pull-bundle.sh            # latest, into this host's asset directory
+./oci/pull-bundle.sh v0.1.0     # a specific version
+```
+
+The destination follows the runtimes: `~/.hull/assets` on macOS,
+`${XDG_DATA_HOME:-~/.local/share}/brig/assets` on Linux, overridden by
+`HULL_BOOT_ASSETS` / `BRIG_BOOT_ASSETS`. The packages are public, so `oras`
+needs no credentials to pull them.
+
+## Pins
+
+Everything upstream is pinned to an exact commit or digest in [`PINS`](PINS).
+This is not tidiness -- the bundle has to match the runtime that consumes it.
+The initrd payload layout is a contract with urunc's
+`AugmentInitrdForContainerBoot`, and the agent wire protocol is a contract with
+hull's exec path. On a floating branch those drift apart between a hull release
+and an asset rebuild, and the symptom is a guest that boots fine and then
+refuses to exec.
+
+`URUNC_REF` in particular must equal the commit hull's `go.mod` requires
+`github.com/urunc-dev/urunc` at, and `URUNC_REF` in community-images'
+`images/agent.mk`. Bump all three together; `ci/check-pin-coherence.sh` checks.
+
+`KERNEL_DIGEST_ARM64` and `KERNEL_DIGEST_X86_64` pin the kernel the bundles
+carry, by the digest of its `guest-kernel` artifact. `build-assets.yml` checks
+the signature on that digest before it bundles the kernel. A new kernel takes
+two steps: publish it with `build-kernel.yml`, then record its digests here in
+a change that also bumps `VERSION`.
+
+Renovate opens the `KVER` bump for every release of the longterm series the
+kernel follows, and keeps the SHA-pinned actions current. The urunc and urunit
+pins move by hand, together with hull and community-images.
+
+Sources, each at the commit `PINS` names:
+
+- [urunc-dev/urunc](https://github.com/urunc-dev/urunc) -- the initrd layout
+  and the `urunit.conf` format
+- [NOFireAI/urunit](https://github.com/NOFireAI/urunit) -- the binary the
+  initrd is made of
+- the Linux kernel from kernel.org, checked against `KVER_SHA256`
+
+## Status
+
+The arm64 path is the one in daily use. The x86_64 kernel boots end to end
+under cloud-hypervisor and QEMU through urunc, which is how brig's Linux bundle
+runs it.
+
+## AI policy
+
+AI-assisted development is welcome in boot-assets. See [AI_POLICY.md](AI_POLICY.md).

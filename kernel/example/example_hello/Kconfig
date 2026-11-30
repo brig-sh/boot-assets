@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0
+
+config EXAMPLE_HELLO
+	bool "Example driver staged by EXTRA_SRC"
+	depends on RUST
+	help
+	  Logs one line at boot. It exists to show that a directory passed
+	  as EXTRA_SRC is built into the kernel.

@@ -132,7 +132,10 @@ input of `build-kernel.yml`:
   headless guest with only the virtual hardware a VMM presents. The
   physical-machine drivers `defconfig` builds in are switched off: GPUs, sound,
   USB, HID, Wi-Fi, Ethernet NICs, SATA, laptop platform drivers, and on arm64
-  every SoC platform.
+  every SoC platform. So is what a sandbox guest never uses: SCSI and MD/DM,
+  NFS, 9p and FAT, suspend and hibernation, cpufreq, the VT and framebuffer
+  console, kexec and crash dumps, NUMA, and `/dev/mem`, `/dev/port`,
+  `/proc/kcore` and debugfs. tracefs stays, and so do kprobe events.
 - `desktop` is opt-in. It adds virtio-gpu, USB HID and evdev for a Wayland GUI
   guest, and keeps `defconfig`'s hardware drivers.
 

@@ -31,7 +31,9 @@
 #            hardware a VMM presents: the physical-machine drivers defconfig
 #            builds in (GPUs, sound, USB, HID, Wi-Fi, Ethernet NICs, SATA,
 #            laptop platform drivers, and on arm64 every SoC platform) are
-#            switched off. See OFF_MINIMAL.
+#            switched off. See OFF_MINIMAL. So is what a sandbox guest never
+#            uses: SCSI, NFS, FAT, power states, the VT console, kexec, and
+#            /dev/mem, /proc/kcore and debugfs. See OFF_MINIMAL_GUEST.
 #   desktop  adds virtio-gpu + USB HID + evdev for a Wayland GUI guest, and
 #            keeps defconfig's hardware drivers. Opt in with PROFILE=desktop.
 #
@@ -296,11 +298,37 @@ OFF_MINIMAL_COMMON=(
   I2C MMC MEDIA_SUPPORT
   ACPI_AC ACPI_BATTERY ACPI_FAN
 )
+# What a sandbox guest never uses on either architecture, past the hardware
+# drivers above: storage no VMM presents (SCSI, MD/DM), filesystems nothing
+# mounts (NFS, 9p, FAT, quota), power states the VMM owns, the VT and
+# framebuffer console, host-only facilities (kexec, crash dumps, NUMA), and
+# raw access for guest root (/dev/mem, /dev/port, /proc/kcore, debugfs).
+# Measured with initcall_debug on hvi (arm64, x86_64) and cloud-hypervisor
+# (x86_64): none of it binds a device, and the guest still mounts tracefs and
+# creates kprobe events. Without it the arm64 kernel reaches /init in 25 ms
+# instead of 90, the x86_64 one in 323 ms instead of 380 under hvi, and the
+# images are 16 to 22% smaller.
+#
+# VT has a prompt only with EXPERT, so the minimal profile sets EXPERT
+# (REQUIRED_Y_MINIMAL). EXPERT also turns KCMP on, which goes here too.
+# BLK_DEV_IO_TRACE selects DEBUG_FS, so it goes with it.
+OFF_MINIMAL_GUEST=(
+  SCSI MD NFS_FS NET_9P VFAT_FS MSDOS_FS FAT_FS QUOTA
+  HIBERNATION SUSPEND CPU_FREQ
+  VT FB WATCHDOG NEW_LEDS HWMON EDAC MAILBOX
+  KEXEC CRASH_DUMP NUMA
+  DEVMEM DEVPORT PROC_KCORE DEBUG_FS BLK_DEV_IO_TRACE KCMP
+)
+REQUIRED_Y_MINIMAL=( EXPERT )
+# x86_64: EFI, since every VMM boots the bzImage directly; and SCHED_MC_PRIO,
+# which selects CPU_FREQ and through the pstate drivers MAILBOX. arm64 keeps
+# EFI: its kernel finds the ACPI tables, which the cloud-hypervisor power
+# button needs, through UEFI.
 OFF_MINIMAL_X86=(
   PCCARD AGP INTEL_MEI X86_PLATFORM_DEVICES MACINTOSH_DRIVERS ACPI_VIDEO
-  INPUT_KEYBOARD SERIO
+  INPUT_KEYBOARD SERIO EFI SCHED_MC_PRIO
 )
-OFF_MINIMAL_ARM64=( SPI MTD IIO PWM REMOTEPROC TEE NET_DSA PCS_XPCS )
+OFF_MINIMAL_ARM64=( SPI MTD IIO PWM REMOTEPROC TEE NET_DSA PCS_XPCS RESET_SIMPLE )
 # Off in every profile. A FUSE_DAX guest asks the virtio-fs device for a DAX
 # window at probe. An hvi older than brig-sh/hvi-vmm#252 reports a zero-length
 # one, and the root share never mounts. brig fetches a newly published bundle
@@ -333,7 +361,8 @@ fi
 REQUIRED_OFF=( "${OFF_ALL[@]}" )
 case "$PROFILE" in
   minimal)
-    REQUIRED_OFF=( "${REQUIRED_OFF[@]}" "${OFF_MINIMAL_COMMON[@]}" )
+    REQUIRED_Y=( "${REQUIRED_Y[@]}" "${REQUIRED_Y_MINIMAL[@]}" )
+    REQUIRED_OFF=( "${REQUIRED_OFF[@]}" "${OFF_MINIMAL_COMMON[@]}" "${OFF_MINIMAL_GUEST[@]}" )
     if [ "$ARCH" = arm64 ]; then
       REQUIRED_OFF=( "${REQUIRED_OFF[@]}" "${OFF_MINIMAL_ARM64[@]}" )
     else

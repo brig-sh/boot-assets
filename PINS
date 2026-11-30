@@ -83,8 +83,8 @@ KVER_SHA256=020d45510c539972e6f14c5c71566878d3b7ef56fb082b3e09134f2ebaade562
 # So a kernel bump is two commits: KVER and KVER_SHA256 above, then, once the
 # kernel is published from main, these digests. Between the two the bundles
 # still carry the old kernel, and build-assets.yml refuses to publish one.
-KERNEL_DIGEST_ARM64=sha256:07bc7054f95e05902dcb4fd7e467a90ed85729316057386b6e66181f3ec194a8
-KERNEL_DIGEST_X86_64=sha256:fc335d8b04ad4c0108c20ada237648a3178e17e688e3339dabc501625ba580f4
+KERNEL_DIGEST_ARM64=sha256:5f18a8361352dc7aeb2e37b27611cfb22dc4820d2ef1d8bbd01a73d76a4c4ffb
+KERNEL_DIGEST_X86_64=sha256:11af4255fb41dc2a282f6e9ae49f1a1987f4887a3e6884944e906370623b0024
 
 # The Rust toolchain, for a kernel built with Rust support: a variant that asks
 # for CONFIG_RUST=y in an EXTRA_CONFIG fragment (kernel/example does). The build

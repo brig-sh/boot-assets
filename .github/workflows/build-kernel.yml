@@ -15,11 +15,21 @@ name: Build kernel
 # mount_root in a customer's guest.
 #
 # - PRs touching the kernel build validate both architectures and push nothing.
-# - A manual dispatch with push=true publishes ghcr.io/brig-sh/guest-kernel.
+# - A push to main publishes ghcr.io/brig-sh/guest-kernel, signed, unless a
+#   kernel with the same inputs is already there. The tag carries the inputs
+#   hash (kernel/inputs-hash.sh), which is how build-assets.yml finds the
+#   kernel for the tree it bundles, and why a change that does not touch the
+#   kernel builds none. A manual dispatch with push=true does the same.
 #   GHCR needs no extra secret: the built-in GITHUB_TOKEN has packages: write.
 
 on:
   pull_request:
+    paths:
+      - "kernel/**"
+      - "PINS"
+      - ".github/workflows/build-kernel.yml"
+  push:
+    branches: [main]
     paths:
       - "kernel/**"
       - "PINS"
@@ -51,7 +61,7 @@ on:
 # per ref and are.
 concurrency:
   group: >-
-    build-kernel-${{ github.event_name == 'workflow_dispatch'
+    build-kernel-${{ github.event_name != 'pull_request'
       && 'publish' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -69,6 +79,8 @@ permissions:
 env:
   REGISTRY: ghcr.io/brig-sh
   KERNEL_REPO: guest-kernel
+  # Publish on a push to main and on a dispatch that asks for it.
+  PUBLISH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.push) }}
 
 jobs:
   select:
@@ -107,9 +119,33 @@ jobs:
       - name: Read pins
         run: grep -E '^[A-Z0-9_]+=' PINS >> "$GITHUB_ENV"
 
+      - uses: oras-project/setup-oras@005458ad77f1c8facd38a094e4af2e69e5607ff4 # v2.0.2
+
+      # The immutable tag names the kernel's inputs, not the commit: the same
+      # inputs make the same kernel, so a publish that finds the tag already
+      # there has nothing to do and skips the build.
+      - name: Pick the tag
+        id: tag
+        env:
+          ARCH: ${{ matrix.arch }}
+          PROFILE: ${{ inputs.profile || 'minimal' }}
+          ALLOW_OVERWRITE: ${{ inputs.allow_overwrite && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          hash="$(./kernel/inputs-hash.sh "$PROFILE" "$ARCH")"
+          tag="$PROFILE-$ARCH-$KVER-i$hash"
+          exists=false
+          if [ "$PUBLISH" = true ] && [ "$ALLOW_OVERWRITE" != 1 ] &&
+             oras manifest fetch "$REGISTRY/$KERNEL_REPO:$tag" --descriptor >/dev/null 2>&1; then
+            exists=true
+          fi
+          { echo "tag=$tag"; echo "hash=$hash"; echo "exists=$exists"; } >> "$GITHUB_OUTPUT"
+          echo "kernel $REGISTRY/$KERNEL_REPO:$tag already published: $exists"
+
       # ccache persists across runs, so a rebuild after a config change is
       # minutes rather than the cold 15-40.
       - name: Cache ccache
+        if: steps.tag.outputs.exists != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
@@ -117,6 +153,7 @@ jobs:
           restore-keys: kbuild-${{ matrix.arch }}-${{ inputs.profile || 'minimal' }}-
 
       - name: Build kernel
+        if: steps.tag.outputs.exists != 'true'
         env:
           ARCH: ${{ matrix.arch }}
           PROFILE: ${{ inputs.profile || 'minimal' }}
@@ -125,6 +162,7 @@ jobs:
         run: bash kernel/build-kernel.sh
 
       - name: Upload kernel artifact
+        if: steps.tag.outputs.exists != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: guest-kernel-${{ matrix.arch }}
@@ -138,37 +176,26 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Set up oras
-        if: github.event_name == 'workflow_dispatch' && inputs.push
-        uses: oras-project/setup-oras@005458ad77f1c8facd38a094e4af2e69e5607ff4 # v2.0.2
-
       - name: Push kernel to GHCR
-        if: github.event_name == 'workflow_dispatch' && inputs.push
+        if: env.PUBLISH == 'true' && steps.tag.outputs.exists != 'true'
         env:
           PROFILE: ${{ inputs.profile || 'minimal' }}
           ARCH: ${{ matrix.arch }}
-          ALLOW_OVERWRITE: ${{ inputs.allow_overwrite && '1' || '0' }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          INPUTS: ${{ steps.tag.outputs.hash }}
         run: |
           set -euo pipefail
           oras login ghcr.io -u "${{ github.actor }}" -p "${{ github.token }}"
-          KVER=$(cat dist/KVER)
+          [ "$(cat dist/KVER)" = "$KVER" ] || { echo "ERROR: built $(cat dist/KVER), PINS says $KVER" >&2; exit 1; }
           if [ "$ARCH" = arm64 ]; then KERNEL_FILE=Image; else KERNEL_FILE=bzImage; fi
-          # The immutable tag names the commit the kernel was built from. A
-          # .config change keeps KVER, so a tag keyed on KVER alone would move.
-          TAG="$PROFILE-$ARCH-$KVER-${GITHUB_SHA:0:7}"
-          if [ "$ALLOW_OVERWRITE" != 1 ] &&
-             oras manifest fetch "$REGISTRY/$KERNEL_REPO:$TAG" --descriptor >/dev/null 2>&1; then
-            echo "ERROR: $REGISTRY/$KERNEL_REPO:$TAG already exists." >&2
-            echo "       Dispatch from a new commit, or set allow_overwrite to replace it." >&2
-            exit 1
-          fi
           cd dist
           # Immutable tag first, moving tag second, both on the same manifest.
           # The ELF vmlinux rides in this artifact and not in the bundle:
           # push-bundle.sh names the bundle's layers one by one, so the boot
           # bundle hull and brig fetch stays a kernel and an initrd, and a
           # consumer that wants the ELF (an introspector resolving symbols, a
-          # PVH boot) pulls this artifact by the digest PINS records.
+          # PVH boot) pulls this artifact by the tag or digest the bundle's
+          # bundle.json records.
           oras push \
             "$REGISTRY/$KERNEL_REPO:$TAG,$PROFILE-$ARCH" \
             --artifact-type application/vnd.nofire.hull-kernel.v1 \
@@ -176,6 +203,8 @@ jobs:
             --annotation "sh.brig.hull-kernel.version=$KVER" \
             --annotation "sh.brig.hull-kernel.profile=$PROFILE" \
             --annotation "sh.brig.hull-kernel.arch=$ARCH" \
+            --annotation "sh.brig.hull-kernel.inputs=$INPUTS" \
+            --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
             "$KERNEL_FILE:application/vnd.nofire.hull-assets.kernel" \
             vmlinux:application/vnd.nofire.hull-kernel.vmlinux \
             config:text/plain \
@@ -191,13 +220,13 @@ jobs:
           echo "KERNEL_DIGEST=$DIGEST" >> "$GITHUB_ENV"
 
       - name: Sign the kernel
-        if: github.event_name == 'workflow_dispatch' && inputs.push
+        if: env.PUBLISH == 'true' && steps.tag.outputs.exists != 'true'
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: v2.5.3
 
       - name: cosign sign the pushed digest
-        if: github.event_name == 'workflow_dispatch' && inputs.push
+        if: env.PUBLISH == 'true' && steps.tag.outputs.exists != 'true'
         env:
           PROFILE: ${{ inputs.profile || 'minimal' }}
           ARCH: ${{ matrix.arch }}

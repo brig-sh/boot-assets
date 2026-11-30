@@ -3,10 +3,11 @@ name: Build assets
 # Assemble the boot-asset bundles and publish one per host platform to GHCR.
 #
 # The kernel is not built here. It is pulled from ghcr.io/brig-sh/guest-kernel,
-# which Build kernel publishes, at the digest PINS records. A change to the init
-# scripts or a bump of the pinned urunc turns the bundle around in minutes
-# instead of re-running a 30-minute kernel build that would produce identical
-# bytes.
+# which Build kernel publishes, by the tag that carries its inputs hash
+# (kernel/inputs-hash.sh): the kernel for exactly this tree, signature checked.
+# A change to the init scripts or a bump of the pinned urunc turns the bundle
+# around in minutes instead of re-running a 30-minute kernel build that would
+# produce identical bytes.
 #
 # The matrix is over the *guest* architecture, not the host platform, because
 # the guest is Linux either way: an arm64 build serves both an Apple Silicon Mac
@@ -16,7 +17,11 @@ name: Build assets
 #
 # - PRs build every bundle and push nothing, which is what catches an initrd
 #   that lost a link to urunit or a urunit built for the wrong arch.
-# - A manual dispatch with push=true publishes ghcr.io/brig-sh/boot-assets.
+# - Every change merged to main publishes ghcr.io/brig-sh/boot-assets, signed,
+#   from the head of main. A push that changes the kernel starts this run
+#   before the kernel is published; that run finds no kernel for its tree and
+#   stops, and the kernel's publish starts it again when it completes. A manual
+#   dispatch with push=true publishes too.
 
 on:
   pull_request:
@@ -24,9 +29,24 @@ on:
       - "initrd/**"
       - "urunit/**"
       - "oci/**"
+      - "kernel/**"
       - "PINS"
       - "VERSION"
       - ".github/workflows/build-assets.yml"
+  push:
+    branches: [main]
+    paths:
+      - "initrd/**"
+      - "urunit/**"
+      - "oci/**"
+      - "kernel/**"
+      - "PINS"
+      - "VERSION"
+      - ".github/workflows/build-assets.yml"
+  workflow_run:
+    workflows: ["Build kernel"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       arch:
@@ -35,7 +55,7 @@ on:
         options: [all, arm64, x86_64]
         default: all
       kernel_tag:
-        description: "guest-kernel tag to bundle instead of the PINS digest (push=false only)"
+        description: "guest-kernel tag to bundle instead of the one for this tree (push=false only)"
         type: string
         default: ""
       push:
@@ -43,7 +63,7 @@ on:
         type: boolean
         default: false
       allow_overwrite:
-        description: "Replace an existing :<version>-<platform> tag (normally: bump VERSION instead)"
+        description: "Replace this commit's tag and move the :<version>-<platform> tag"
         type: boolean
         default: false
 
@@ -61,7 +81,7 @@ on:
 # ref and do cancel -- a superseded PR build is just wasted runner time.
 concurrency:
   group: >-
-    build-assets-${{ github.event_name == 'workflow_dispatch'
+    build-assets-${{ github.event_name != 'pull_request'
       && 'publish' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -77,11 +97,23 @@ permissions:
 env:
   REGISTRY: ghcr.io/brig-sh
   KERNEL_REPO: guest-kernel
+  # Publish on every change merged to main, on a kernel publish from main, and
+  # on a dispatch that asks for it. A workflow_run runs this file from main at
+  # the head of main, so the bundle is always main's.
+  PUBLISH: >-
+    ${{ github.event_name == 'push'
+      || (github.event_name == 'workflow_run'
+          && github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.head_repository.full_name == github.repository)
+      || (github.event_name == 'workflow_dispatch' && inputs.push) }}
 
 jobs:
   select:
     name: select architectures
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+      || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: kvm-dind-2604-amd64
     outputs:
       arches: ${{ steps.pick.outputs.arches }}
@@ -117,7 +149,7 @@ jobs:
       - uses: oras-project/setup-oras@005458ad77f1c8facd38a094e4af2e69e5607ff4 # v2.0.2
 
       # Digits in the character class, not just letters: the digest pins are
-      # named KVER_SHA256 / KERNEL_DIGEST_*, and [A-Z_]+ skipped them silently.
+      # named KVER_SHA256 / RUST_IMAGE_DIGEST_*, and [A-Z_]+ skipped them silently.
       # A pin that does not reach the build is a pin that verifies nothing.
       - name: Read pins
         run: grep -E '^[A-Z0-9_]+=' PINS >> "$GITHUB_ENV"
@@ -130,35 +162,43 @@ jobs:
           cosign-release: v2.5.3
 
       - name: Fetch the kernel
+        id: kernel
         env:
           ARCH: ${{ matrix.arch }}
           KERNEL_TAG: ${{ inputs.kernel_tag }}
-          PUSH: ${{ github.event_name == 'workflow_dispatch' && inputs.push }}
         run: |
           set -euo pipefail
           oras login ghcr.io -u "${{ github.actor }}" -p "${{ github.token }}"
           mkdir -p "dist/$ARCH"
 
-          # A published bundle carries the kernel PINS records. kernel_tag
-          # swaps in another kernel for a build that pushes nothing.
+          # The kernel for this tree: the tag carries the inputs hash, so it
+          # names exactly the kernel these sources build. kernel_tag swaps in
+          # another kernel for a build that publishes nothing.
+          hash="$(./kernel/inputs-hash.sh minimal "$ARCH")"
+          tag="minimal-$ARCH-$KVER-i$hash"
           if [ -n "$KERNEL_TAG" ]; then
-            if [ "$PUSH" = true ]; then
+            if [ "$PUBLISH" = true ]; then
               echo "ERROR: kernel_tag is for builds with push=false." >&2
-              echo "       A published bundle takes the kernel digest in PINS." >&2
               exit 1
             fi
-            from="kernel_tag $KERNEL_TAG"
-            digest="$(oras resolve "$REGISTRY/$KERNEL_REPO:$KERNEL_TAG")"
-          elif [ "$ARCH" = arm64 ]; then
-            from="PINS KERNEL_DIGEST_ARM64"; digest="$KERNEL_DIGEST_ARM64"
-          else
-            from="PINS KERNEL_DIGEST_X86_64"; digest="$KERNEL_DIGEST_X86_64"
+            tag="$KERNEL_TAG"
           fi
-          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "ERROR: $from is not a sha256 digest: '$digest'" >&2
-            exit 1
+          if ! digest="$(oras resolve "$REGISTRY/$KERNEL_REPO:$tag" 2>/dev/null)"; then
+            if [ "$PUBLISH" = true ]; then
+              # A push that changed the kernel lands here before the kernel is
+              # published; its publish starts this workflow again.
+              echo "::notice::no kernel $tag yet; the kernel publish will publish the bundle"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # A pull request that changes the kernel has no published kernel
+            # for its tree; the initrd is what this build checks, so it takes
+            # the latest kernel from main.
+            echo "::warning::no kernel $tag published; bundling the latest minimal-$ARCH from main"
+            tag="minimal-$ARCH"
+            digest="$(oras resolve "$REGISTRY/$KERNEL_REPO:$tag")"
           fi
-          echo "kernel from $from: $digest"
+          echo "kernel $tag: $digest"
 
           # Verify the signature on the digest, then pull that same digest. The
           # bundle signed below vouches for this kernel, so a kernel that
@@ -174,30 +214,21 @@ jobs:
           # through and fail at boot.
           if [ "$ARCH" = arm64 ]; then want=Image; else want=bzImage; fi
           test -s "dist/$ARCH/$want" || {
-            echo "kernel $digest from $from does not contain $want" >&2
+            echo "kernel $digest from $tag does not contain $want" >&2
             ls -l "dist/$ARCH"; exit 1; }
           echo "kernel $(cat "dist/$ARCH/KVER") ($want, $(stat -c%s "dist/$ARCH/$want") bytes)"
-
-          # KVER in PINS is what build-kernel.yml compiles; the digests above
-          # are what a bundle ships. A kernel bump moves KVER first and the
-          # digests only after the new kernel is published from main, so the
-          # two can disagree in between. A bundle published then would carry
-          # the old kernel under the new KVER, so a publish stops here; a
-          # build that pushes nothing only warns.
-          got="$(cat "dist/$ARCH/KVER")"
-          if [ "$got" != "$KVER" ]; then
-            msg="the kernel at $from is $got, PINS KVER is $KVER: publish the kernel from main and record its digest in PINS"
-            if [ "$PUSH" = true ]; then
-              echo "::error::$msg" >&2
-              exit 1
-            fi
-            echo "::warning::$msg"
-          fi
+          {
+            echo "KERNEL_DIGEST=$digest"
+            echo "KERNEL_REF=$REGISTRY/$KERNEL_REPO:$tag"
+            echo "KERNEL_INPUTS=$hash"
+          } >> "$GITHUB_ENV"
 
       - name: Build urunit
+        if: steps.kernel.outputs.skip != 'true'
         run: ./urunit/build-urunit.sh "${{ matrix.arch }}" "dist/${{ matrix.arch }}/urunit"
 
       - name: Build container-initrd
+        if: steps.kernel.outputs.skip != 'true'
         env:
           URUNIT: dist/${{ matrix.arch }}/urunit
         run: |
@@ -206,6 +237,7 @@ jobs:
             "dist/${{ matrix.arch }}/payload"
 
       - name: Upload bundle artifact
+        if: steps.kernel.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: boot-assets-${{ matrix.arch }}
@@ -218,18 +250,18 @@ jobs:
           retention-days: 14
 
       - name: Install cosign
-        if: github.event_name == 'workflow_dispatch' && inputs.push
+        if: env.PUBLISH == 'true' && steps.kernel.outputs.skip != 'true'
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: v2.5.3
 
       - name: Push bundles
-        if: github.event_name == 'workflow_dispatch' && inputs.push
+        if: env.PUBLISH == 'true' && steps.kernel.outputs.skip != 'true'
         env:
           ARCH: ${{ matrix.arch }}
           COSIGN_SIGN: "1"
-          # Off unless the dispatch asked for it. push-bundle.sh refuses to
-          # move an existing :<version>-<platform> otherwise.
+          # Off unless the dispatch asked for it: push-bundle.sh then neither
+          # replaces this commit's tag nor moves the version tag.
           ALLOW_OVERWRITE: ${{ inputs.allow_overwrite && '1' || '0' }}
         run: |
           set -euo pipefail
@@ -247,7 +279,7 @@ jobs:
           done
 
       - name: Verify the signatures we just made
-        if: github.event_name == 'workflow_dispatch' && inputs.push
+        if: env.PUBLISH == 'true' && steps.kernel.outputs.skip != 'true'
         env:
           ARCH: ${{ matrix.arch }}
         run: |

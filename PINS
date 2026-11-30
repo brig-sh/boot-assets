@@ -70,21 +70,12 @@ URUNIT_REF=48a61bd480eb57871204523312127b06d0a05363
 KVER=6.18.66
 KVER_SHA256=ec20b4abccab56c0656ae93aa869d650b3436edb6a88cf557b66fb44911811a9
 
-# The kernels the bundles carry, one per guest arch: the manifest digest of a
-# ghcr.io/brig-sh/guest-kernel artifact that build-kernel.yml published.
-# build-assets.yml pulls exactly these and checks their signatures, so a new
-# kernel reaches a bundle only through a commit that changes these lines.
-#
-# Publishing a kernel does not change them. Record them after a build-kernel.yml
-# dispatch with push=true, from the tag it printed:
-#
-#   oras resolve ghcr.io/brig-sh/guest-kernel:minimal-<arch>-<kver>-<commit>
-#
-# So a kernel bump is two commits: KVER and KVER_SHA256 above, then, once the
-# kernel is published from main, these digests. Between the two the bundles
-# still carry the old kernel, and build-assets.yml refuses to publish one.
-KERNEL_DIGEST_ARM64=sha256:07bc7054f95e05902dcb4fd7e467a90ed85729316057386b6e66181f3ec194a8
-KERNEL_DIGEST_X86_64=sha256:fc335d8b04ad4c0108c20ada237648a3178e17e688e3339dabc501625ba580f4
+# There is no kernel digest here. build-kernel.yml publishes the kernel under a
+# tag that carries the hash of its inputs (kernel/inputs-hash.sh: build-kernel.sh,
+# kernel/keys and the kernel and Rust lines of this file), and build-assets.yml
+# pulls the kernel for its tree by that tag and checks its signature. The
+# digest a bundle carries is recorded in its bundle.json and annotations. A
+# kernel bump is one commit: KVER and KVER_SHA256 above.
 
 # The Rust toolchain, for a kernel built with Rust support: a variant that asks
 # for CONFIG_RUST=y in an EXTRA_CONFIG fragment (kernel/example does). The build

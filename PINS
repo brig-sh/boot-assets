@@ -67,8 +67,8 @@ URUNIT_REF=48a61bd480eb57871204523312127b06d0a05363
 # release of the 6.18 series, KVER and KVER_SHA256 together, with the digest
 # from kernel.org's sha256sums.asc. The pull request's kernel build checks the
 # signature, so a digest that is not a signed release fails there.
-KVER=6.18.64
-KVER_SHA256=020d45510c539972e6f14c5c71566878d3b7ef56fb082b3e09134f2ebaade562
+KVER=6.18.66
+KVER_SHA256=ec20b4abccab56c0656ae93aa869d650b3436edb6a88cf557b66fb44911811a9
 
 # The kernels the bundles carry, one per guest arch: the manifest digest of a
 # ghcr.io/brig-sh/guest-kernel artifact that build-kernel.yml published.

@@ -14,10 +14,10 @@
 # URUNC_REF. urunit picks the role from the name it runs under:
 #
 #   /urunit        the PID 1 supervisor of the application
-#   /init          symlink: the early init of a Linux container boot
-#   /vz-init       symlink: the early init hull boots on macOS (rdinit=/vz-init);
-#                  it takes the root from the virtiofs tag rootfs, or from the
-#                  read-only and writable disks the /urunc-rootfs-* markers name
+#   /init          symlink: the early init of every container boot, hull on
+#                  macOS included. It takes the root from root= on the kernel
+#                  command line, or from the read-only and writable disks the
+#                  /urunc-rootfs-* markers name
 #   /urunit-agent  symlink: the exec agent, for a runtime that starts it by name
 #   /dev /newroot /proc /run /sys   mountpoints
 #
@@ -99,7 +99,7 @@ check_guest_elf() {
 }
 
 # The links urunit answers to, besides its own name.
-links="init vz-init urunit-agent"
+links="init urunit-agent"
 
 # ---- 1. stage the payload directory ----
 rm -rf "$PAYLOAD"

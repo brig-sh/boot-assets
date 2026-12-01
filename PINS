@@ -9,7 +9,7 @@
 # refuses to exec.
 #
 # URUNC_REF must stay equal to the commit hull's go.mod pins in its
-#   require github.com/urunc-dev/urunc <pseudo-version>
+#   replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork <pseudo-version>
 # line, and to URUNC_REF in community-images' images/agent.mk, which is what
 # compiles the urunit-agent into every published guest image. Three places,
 # one commit; bump them together, in the same change on all three sides.
@@ -21,28 +21,31 @@
 # Sourced by the build scripts and by the workflows. Shell syntax, no spaces
 # around "=", values unquoted.
 
-# urunc-dev/urunc -- the runtime side of the container-initrd contract: the
-# layout of the initrd, and urunit.conf, which urunc writes as NUL-terminated
-# records (the command one ARC/ARV record per argument). Nothing here is built
-# from it any more: the exec agent is urunit's own. feat/linux-hvi-v050 is the
-# v0.5 stack on urunc main, and its packaging/container-initrd/urunit.pin names
-# the URUNIT_REF below; ci/check-pin-coherence.sh holds the two together.
-URUNC_REPO=https://github.com/urunc-dev/urunc
-URUNC_BRANCH=feat/linux-hvi-v050
-URUNC_REF=5c6bc7060d4f6d33b0d4e8fd388f9f04cc88510b
+# NOFireAI/urunc_fork -- the runtime side of the container-initrd contract:
+# the layout of the initrd, and urunit.conf, which urunc writes as
+# NUL-terminated records (the command one ARC/ARV record per argument).
+# Nothing here is built from it any more: the exec agent is urunit's own. The
+# brig branch is upstream urunc main with the brig line on top, and its
+# packaging/container-initrd/urunit.pin names the URUNIT_REF below;
+# ci/check-pin-coherence.sh holds the two together.
+URUNC_REPO=https://github.com/NOFireAI/urunc_fork
+URUNC_BRANCH=brig
+URUNC_REF=4b4e8a72f61878062862171c93ee96005f58bdfe
 
 # NOFireAI/urunit -- the static C binary that is the whole initrd: the early
-# init (Linux /init, macOS /vz-init, including the overlay root on a read-only
-# and a writable disk), the PID 1 supervisor, and the exec agent. The
+# init (/init on every host, including the overlay root on a read-only and a
+# writable disk), the PID 1 supervisor, and the exec agent. The
 # application runs as the supervisor's child, so its exit reaps, syncs and
 # powers the VM off instead of panicking the kernel with "Attempted to kill
 # init!". It also stops the application on the ACPI power button.
 #
-# A stack branch, not main: the single binary has not landed on main yet. Move
-# this to main once it has.
+# nofire, not main: main tracks upstream nubificus/urunit, and nofire carries
+# our stack on top of it. This commit runs one early init, /init, on every host,
+# sets the host name from /urunc-hostname and has EMBED, a program built into
+# urunit, which a stock build leaves out.
 URUNIT_REPO=https://github.com/NOFireAI/urunit
-URUNIT_BRANCH=stack/10-acpi-power-button
-URUNIT_REF=48a61bd480eb57871204523312127b06d0a05363
+URUNIT_BRANCH=nofire
+URUNIT_REF=eddeae7b54f0b3a9aa4c4655670147675bb29502
 
 # Guest kernel. 6.18 LTS.
 #

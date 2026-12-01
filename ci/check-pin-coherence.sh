@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Assert that the three places pinning urunc still name the same commit.
+# Assert that the three places pinning urunc still name the same commit, or
+# report which consumer has not followed boot-assets yet.
 #
 # The pin exists in three repositories because three different things are built
 # from it, and all three have to agree or the guest does not work:
@@ -56,9 +57,24 @@ AGENT_MK="${AGENT_MK:-https://api.github.com/repos/brig-sh/community-images/cont
 # so hull takes it through a replace directive.
 WANT_REPO_SLUG="NOFireAI/urunc_fork"
 
+# boot-assets publishes first and the consumers follow it: a release moves
+# PINS, and hull and community-images move to the same commits once it is
+# published. So the check fails on what is wrong here -- a malformed pin, or a
+# urunit that urunc's own urunit.pin does not name -- and reports a consumer
+# that has not followed yet without failing on it. COHERENCE_STRICT=1 fails on
+# that too, for a consumer that checks itself against the published pins.
 fail=0
+lagged=0
 note() { printf '   %s\n' "$*"; }
 bad()  { printf '!! %s\n' "$*" >&2; fail=1; }
+lag()  {
+  if [ "${COHERENCE_STRICT:-0}" = 1 ]; then
+    bad "$@"
+  else
+    printf '~~ %s\n' "$*" >&2
+    lagged=1
+  fi
+}
 
 # Read a source that is either a local path or a URL. bash 3.2, so the header
 # list is a plain array guarded for the empty case under `set -u`.
@@ -132,7 +148,7 @@ else
   # path instead.
   case "$go_module" in
     "github.com/$WANT_REPO_SLUG") : ;;
-    *) bad "hull/go.mod takes urunc from '$go_module', not github.com/$WANT_REPO_SLUG" ;;
+    *) lag "hull/go.mod takes urunc from '$go_module', not github.com/$WANT_REPO_SLUG" ;;
   esac
   case "$go_short" in
     ????????????)
@@ -144,7 +160,7 @@ else
   esac
   note "hull/go.mod                $go_version  ($go_module)"
   if [ "$go_short" != "$short" ]; then
-    bad "hull/go.mod is on $go_short, boot-assets/PINS is on $short"
+    lag "hull/go.mod is on $go_short, boot-assets/PINS is on $short"
   fi
 fi
 
@@ -175,10 +191,10 @@ else
   case "$mk_repo" in
     "https://github.com/$WANT_REPO_SLUG"|"github.com/$WANT_REPO_SLUG") : ;;
     "") bad "agent.mk has no URUNC_REPO; the commit alone does not say which repository it is in" ;;
-    *) bad "agent.mk URUNC_REPO is '$mk_repo', not github.com/$WANT_REPO_SLUG" ;;
+    *) lag "agent.mk URUNC_REPO is '$mk_repo', not github.com/$WANT_REPO_SLUG" ;;
   esac
   if [ "$mk_ref" != "$pins_ref" ]; then
-    bad "agent.mk is on $mk_ref, boot-assets/PINS is on $pins_ref"
+    lag "agent.mk is on $mk_ref, boot-assets/PINS is on $pins_ref"
   fi
 fi
 
@@ -218,7 +234,7 @@ mk_urunit_repo="$(printf '%s\n' "$agent_mk" |
 norm_repo() { printf '%s' "${1#https://}"; }
 if [ -n "$pins_urunit_repo" ] || [ -n "$mk_urunit_repo" ]; then
   if [ "$(norm_repo "$pins_urunit_repo")" != "$(norm_repo "$mk_urunit_repo")" ]; then
-    bad "urunit is cloned from '$pins_urunit_repo' by PINS and '$mk_urunit_repo' by agent.mk"
+    lag "urunit is cloned from '$pins_urunit_repo' by PINS and '$mk_urunit_repo' by agent.mk"
   fi
 fi
 
@@ -238,7 +254,7 @@ else
       ;;
   esac
   if [ -n "$pins_urunit" ] && [ "$mk_urunit" != "$pins_urunit" ]; then
-    bad "agent.mk urunit is $mk_urunit, boot-assets/PINS is $pins_urunit"
+    lag "agent.mk urunit is $mk_urunit, boot-assets/PINS is $pins_urunit"
   fi
 fi
 
@@ -270,6 +286,13 @@ if [ "$fail" != 0 ]; then
   echo "     community-images/images/agent.mk  URUNIT_REF" >&2
   echo "     urunc packaging/container-initrd/urunit.pin, at URUNC_REF" >&2
   exit 1
+fi
+
+if [ "$lagged" != 0 ]; then
+  echo ">> OK here: PINS and urunc $short agree on urunit $pins_urunit."
+  echo "   hull or community-images has not followed these pins yet (~~ above). They"
+  echo "   move once this is published; COHERENCE_STRICT=1 fails on it."
+  exit 0
 fi
 
 echo ">> OK. all three pin urunc at $pins_ref, and all three pin urunit at $pins_urunit"

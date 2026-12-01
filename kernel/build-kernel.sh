@@ -86,10 +86,23 @@
 #     KVER              kernel version string, e.g. 6.12.95
 #     EXTRA             variants only: each fragment and source directory
 #                       with its sha256
+#     source/           the kernel's corresponding source, which GPL-2.0
+#                       section 3 asks to go with the binary:
+#                         linux-$KVER.tar.xz, .tar.sign  the verified upstream
+#                                                        tarball and signature
+#                         config        the .config, again
+#                         build.tar.gz  this script, inputs-hash.sh, PINS,
+#                                       kernel/keys, LICENSE, and a variant's
+#                                       fragments and driver directories
+#                                       under extra/
+#                         SOURCE        what these are and how to rebuild
 #
 # The tarball is checked against the sha256 recorded in PINS, and its
 # signature against the stable release key in kernel/keys, before anything
-# unpacks it. See the KVER_SHA256 note in PINS.
+# unpacks it. See the KVER_SHA256 note in PINS. It comes from cdn.kernel.org,
+# or from KERNEL_TARBALL_DIR when that names a directory holding
+# linux-$KVER.tar.xz and linux-$KVER.tar.sign, such as an unpacked source
+# artifact. The checks are the same either way.
 #
 # Requires: docker, python3. A cold build is 15-40 min; $CCACHE_DIR is reused
 # across runs to make iteration cheap.
@@ -496,6 +509,70 @@ if [ "${#extra_configs[@]}" -gt 0 ] || [ "${#extra_srcs[@]}" -gt 0 ]; then
   echo ">> variant: ${#extra_y[@]} symbols on, ${#extra_off[@]} off, sources: ${extra_names[*]+${extra_names[*]}}"
 fi
 
+# The corresponding source of this build, staged for the container to pack
+# into $OUT/source with the upstream tarball and the .config. A variant's
+# fragments and driver directories go in with it: they are built into the
+# kernel, so whoever is given the kernel is owed them too.
+src_tree="$OUT/.source-tree"
+rm -rf "$src_tree" "$OUT/source"
+mkdir -p "$src_tree/kernel" "$OUT/source"
+trap 'rm -rf "$src_tree"' EXIT
+cp "$repo_root/PINS" "$repo_root/LICENSE" "$src_tree/"
+cp "$here/build-kernel.sh" "$here/inputs-hash.sh" "$src_tree/kernel/"
+cp -R "$here/keys" "$src_tree/kernel/keys"
+rebuild="ARCH=$ARCH PROFILE=$PROFILE"
+extra_note=""
+if [ "${#extra_configs[@]}" -gt 0 ] || [ "${#extra_srcs[@]}" -gt 0 ]; then
+  mkdir -p "$src_tree/extra"
+  cp -R "$extra_dir/config" "$extra_dir/src" "$src_tree/extra/"
+  ec="$(cd "$src_tree" && find extra/config -type f | LC_ALL=C sort | paste -sd: -)"
+  es="$(cd "$src_tree" && find extra/src -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | paste -sd: -)"
+  [ -z "$ec" ] || rebuild="$rebuild EXTRA_CONFIG=\$PWD/${ec//:/:\$PWD/}"
+  [ -z "$es" ] || rebuild="$rebuild EXTRA_SRC=\$PWD/${es//:/:\$PWD/}"
+  extra_note="
+      extra/, the config fragments and driver sources built into this kernel"
+fi
+cat > "$OUT/source/SOURCE" <<EOF
+Corresponding source for the Linux $KVER kernel built for $ARCH, profile
+$PROFILE, by brig-sh/boot-assets. The kernel is licensed GPL-2.0-only.
+
+  linux-$KVER.tar.xz
+      upstream source from cdn.kernel.org, unmodified,
+      sha256 $KVER_SHA256
+  linux-$KVER.tar.sign
+      kernel.org signature over the uncompressed tarball
+  config
+      the .config the kernel was built with
+  build.tar.gz
+      kernel/build-kernel.sh, the build script
+      kernel/inputs-hash.sh, which names the build in the registry tag
+      PINS, the pinned versions it reads
+      kernel/keys, the keys it checks the tarball against$extra_note
+      LICENSE, the Apache-2.0 license of the build scripts and PINS
+
+The build ran in the $BUILDER_IMG container.
+
+To rebuild from the files here (needs docker). The script checks the
+tarball against the sha256 above and the signature before it unpacks it.
+Without KERNEL_TARBALL_DIR it fetches the tarball from cdn.kernel.org.
+
+  mkdir build && tar -xzf build.tar.gz -C build && cd build
+  KERNEL_TARBALL_DIR=\$PWD/.. $rebuild \\
+    OUT=\$PWD/dist kernel/build-kernel.sh
+EOF
+
+# A local copy of the upstream tarball, verified like a downloaded one.
+tarball_mount=()
+local_tarball=0
+if [ -n "${KERNEL_TARBALL_DIR:-}" ]; then
+  for f in "linux-$KVER.tar.xz" "linux-$KVER.tar.sign"; do
+    [ -s "$KERNEL_TARBALL_DIR/$f" ] || {
+      echo "!! KERNEL_TARBALL_DIR: no $f in '$KERNEL_TARBALL_DIR'" >&2; exit 1; }
+  done
+  tarball_mount=( -v "$(cd "$KERNEL_TARBALL_DIR" && pwd)":/tarball:ro )
+  local_tarball=1
+fi
+
 JOBS="${JOBS:-$(docker run --rm --platform "$docker_platform" "$BUILDER_IMG" nproc)}"
 
 echo ">> building Linux $KVER $kernel_out ($PROFILE profile, $docker_platform, $JOBS jobs, ccache=$CCACHE_DIR)"
@@ -507,9 +584,10 @@ docker run --rm --platform "$docker_platform" \
   -e MAX_IMAGE_MB="$MAX_IMAGE_MB" -e MAX_VMLINUX_MB="$MAX_VMLINUX_MB" \
   -e PROFILE="$PROFILE" -e REQUIRED_OFF="${REQUIRED_OFF[*]+${REQUIRED_OFF[*]}}" \
   -e RUST_KERNEL="$RUST_KERNEL" -e RUST_CHANNEL="${RUST_CHANNEL:-}" \
-  -e BINDGEN_VERSION="${BINDGEN_VERSION:-}" \
+  -e BINDGEN_VERSION="${BINDGEN_VERSION:-}" -e LOCAL_TARBALL="$local_tarball" \
   -v "$OUT":/out -v "$CCACHE_DIR":/ccache -v "$extra_dir":/extra:ro \
-  -v "$here/keys":/keys:ro \
+  -v "$here/keys":/keys:ro -v "$src_tree":/srctree:ro \
+  ${tarball_mount[@]+"${tarball_mount[@]}"} \
   "$BUILDER_IMG" bash -euxo pipefail -c '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
@@ -542,8 +620,12 @@ docker run --rm --platform "$docker_platform" \
 
     cd /usr/src
     SER="v${KVER%%.*}.x"
-    wget -q "https://cdn.kernel.org/pub/linux/kernel/$SER/linux-$KVER.tar.xz"
-    wget -q "https://cdn.kernel.org/pub/linux/kernel/$SER/linux-$KVER.tar.sign"
+    if [ "$LOCAL_TARBALL" = 1 ]; then
+      cp "/tarball/linux-$KVER.tar.xz" "/tarball/linux-$KVER.tar.sign" .
+    else
+      wget -q "https://cdn.kernel.org/pub/linux/kernel/$SER/linux-$KVER.tar.xz"
+      wget -q "https://cdn.kernel.org/pub/linux/kernel/$SER/linux-$KVER.tar.sign"
+    fi
 
     # Verify BEFORE unpacking, not after. Everything downstream -- the .config
     # gates, the BTF check, the boot magic, the signature over the finished
@@ -569,6 +651,9 @@ docker run --rm --platform "$docker_platform" \
       echo "   refusing to build a kernel that no stable maintainer signed" >&2
       exit 3
     fi
+
+    # The same verified bytes go with the kernel as its source.
+    cp "linux-$KVER.tar.xz" "linux-$KVER.tar.sign" /out/source/
 
     tar -xf "linux-$KVER.tar.xz"
     cd "linux-$KVER"
@@ -728,6 +813,9 @@ PY
     ls -l /out/vmlinux
 
     cp .config /out/config
+    cp .config /out/source/config
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+      -C /srctree -cf - . | gzip -n > /out/source/build.tar.gz
     echo "$KVER" > /out/KVER
     # What a variant added: each fragment, and each source directory as the
     # sha256 of its sorted file list with their digests.
@@ -767,3 +855,4 @@ PY
 echo "   $OUT/vmlinux       (ELF, DWARF stripped, .BTF and .symtab kept)"
 echo "   $OUT/config        (final .config)"
 echo "   $OUT/config.diff   (defconfig -> final delta)"
+echo "   $OUT/source/       (corresponding source: tarball, signature, config, build.tar.gz)"

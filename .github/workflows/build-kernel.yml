@@ -189,6 +189,33 @@ jobs:
           [ "$(cat dist/KVER)" = "$KVER" ] || { echo "ERROR: built $(cat dist/KVER), PINS says $KVER" >&2; exit 1; }
           if [ "$ARCH" = arm64 ]; then KERNEL_FILE=Image; else KERNEL_FILE=bzImage; fi
           cd dist
+
+          # The kernel's corresponding source, first and under its own tag in
+          # the same repository: GPL-2.0 section 3 asks for it from the place
+          # the binary is offered from. The kernel names it by digest below,
+          # and so does every bundle that carries the kernel. It is a tag of
+          # its own so that pulling the kernel does not pull the tarball.
+          for f in "linux-$KVER.tar.xz" "linux-$KVER.tar.sign" config build.tar.gz SOURCE; do
+            [ -s "source/$f" ] || { echo "ERROR: dist/source/$f is missing or empty" >&2; exit 1; }
+          done
+          (cd source && oras push \
+            "$REGISTRY/$KERNEL_REPO:$TAG-source" \
+            --artifact-type application/vnd.nofire.hull-kernel.source.v1 \
+            --annotation "org.opencontainers.image.source=https://github.com/brig-sh/boot-assets" \
+            --annotation "org.opencontainers.image.licenses=GPL-2.0-only AND Apache-2.0" \
+            --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "sh.brig.hull-kernel.version=$KVER" \
+            --annotation "sh.brig.hull-kernel.profile=$PROFILE" \
+            --annotation "sh.brig.hull-kernel.arch=$ARCH" \
+            "linux-$KVER.tar.xz:application/x-xz" \
+            "linux-$KVER.tar.sign:application/pgp-signature" \
+            config:text/plain \
+            build.tar.gz:application/gzip \
+            SOURCE:text/plain)
+          SOURCE_DIGEST="$(oras resolve "$REGISTRY/$KERNEL_REPO:$TAG-source")"
+          echo "source $REGISTRY/$KERNEL_REPO:$TAG-source digest: $SOURCE_DIGEST"
+          echo "SOURCE_DIGEST=$SOURCE_DIGEST" >> "$GITHUB_ENV"
+
           # Immutable tag first, moving tag second, both on the same manifest.
           # The ELF vmlinux rides in this artifact and not in the bundle:
           # push-bundle.sh names the bundle's layers one by one, so the boot
@@ -205,6 +232,8 @@ jobs:
             --annotation "sh.brig.hull-kernel.arch=$ARCH" \
             --annotation "sh.brig.hull-kernel.inputs=$INPUTS" \
             --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "org.opencontainers.image.licenses=GPL-2.0-only" \
+            --annotation "sh.brig.hull-kernel.source=$REGISTRY/$KERNEL_REPO@$SOURCE_DIGEST" \
             "$KERNEL_FILE:application/vnd.nofire.hull-assets.kernel" \
             vmlinux:application/vnd.nofire.hull-kernel.vmlinux \
             config:text/plain \
@@ -232,15 +261,18 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          cosign sign --yes "$REGISTRY/$KERNEL_REPO@$SOURCE_DIGEST"
           cosign sign --yes "$REGISTRY/$KERNEL_REPO@$KERNEL_DIGEST"
           # Prove it verifies with the identity a consumer would use, here,
           # while the job still knows what it published. An identity that only
           # gets exercised by consumers is one nobody notices breaking.
-          cosign verify \
-            --certificate-identity-regexp \
-              "^https://github\\.com/brig-sh/boot-assets/\\.github/workflows/build-kernel\\.yml@refs/heads/main$" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            "$REGISTRY/$KERNEL_REPO@$KERNEL_DIGEST" >/dev/null
+          for digest in "$SOURCE_DIGEST" "$KERNEL_DIGEST"; do
+            cosign verify \
+              --certificate-identity-regexp \
+                "^https://github\\.com/brig-sh/boot-assets/\\.github/workflows/build-kernel\\.yml@refs/heads/main$" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$REGISTRY/$KERNEL_REPO@$digest" >/dev/null
+          done
 
   example:
     name: example variant (${{ matrix.arch }})
@@ -277,6 +309,18 @@ jobs:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: bash kernel/build-kernel.sh
 
+      # A variant's driver is built into the kernel, so its source has to be
+      # in the kernel's corresponding source.
+      - name: Check the variant's source
+        run: |
+          set -euo pipefail
+          tar -tzf dist/source/build.tar.gz > files.txt
+          for f in ./kernel/build-kernel.sh ./PINS ./LICENSE ./extra/config/1-example.config \
+                   ./extra/src/example_hello/example_hello.rs; do
+            grep -qxF "$f" files.txt || { echo "ERROR: build.tar.gz has no $f" >&2; cat files.txt >&2; exit 1; }
+          done
+          cat dist/source/SOURCE
+
       - name: Upload the variant config
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -285,5 +329,7 @@ jobs:
             dist/config
             dist/config.diff
             dist/EXTRA
+            dist/source/SOURCE
+            dist/source/build.tar.gz
           if-no-files-found: error
           retention-days: 7

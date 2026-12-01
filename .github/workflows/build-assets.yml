@@ -217,7 +217,13 @@ jobs:
             echo "kernel $digest from $tag does not contain $want" >&2
             ls -l "dist/$ARCH"; exit 1; }
           echo "kernel $(cat "dist/$ARCH/KVER") ($want, $(stat -c%s "dist/$ARCH/$want") bytes)"
+          # Where the kernel's corresponding source is, as build-kernel.yml
+          # recorded it. push-bundle.sh refuses to publish a bundle without it.
+          source="$(oras manifest fetch "$REGISTRY/$KERNEL_REPO@$digest" |
+            jq -r '.annotations["sh.brig.hull-kernel.source"] // ""')"
+          echo "kernel source: ${source:-none recorded}"
           {
+            echo "KERNEL_SOURCE=$source"
             echo "KERNEL_DIGEST=$digest"
             echo "KERNEL_REF=$REGISTRY/$KERNEL_REPO:$tag"
             echo "KERNEL_INPUTS=$hash"

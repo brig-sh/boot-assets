@@ -22,6 +22,8 @@ EXTRA_CONFIG ?=
 EXTRA_SRC ?=
 #? VERSION Bundle version; also the immutable registry tag prefix
 VERSION := $(shell cat $(CURDIR)/VERSION)
+#? KERNEL_SOURCE The kernel's source artifact, <registry>/<repo>@sha256:<digest>; required by push
+KERNEL_SOURCE ?=
 #? DIST Output directory (default: ${CWD}/dist/${ARCH})
 #? EMBED A static program to build into urunit, started before the root mount
 EMBED ?=
@@ -63,11 +65,11 @@ initrd: urunit
 urunit:
 	EMBED="$(EMBED)" $(CURDIR)/urunit/build-urunit.sh $(ARCH) $(DIST)/urunit
 
-## push Push DIST to the registry as PLATFORM (e.g. make push PLATFORM=darwin-arm64).
+## push Push DIST to the registry as PLATFORM (e.g. make push PLATFORM=darwin-arm64 KERNEL_SOURCE=...).
 .PHONY: push
 push:
 	@test -n "$(PLATFORM)" || { echo "set PLATFORM=<os>-<arch>, e.g. darwin-arm64" >&2; exit 1; }
-	$(CURDIR)/oci/push-bundle.sh $(PLATFORM) $(DIST) $(VERSION)
+	KERNEL_SOURCE="$(KERNEL_SOURCE)" $(CURDIR)/oci/push-bundle.sh $(PLATFORM) $(DIST) $(VERSION)
 
 ## pull Fetch this host's bundle into the runtimes' asset directory.
 .PHONY: pull

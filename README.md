@@ -16,7 +16,7 @@ are running on and point the boot annotations at it.
 | File | What it is |
 | --- | --- |
 | `Image` / `bzImage` | The guest kernel. `Image` on arm64, `bzImage` on x86_64, which is how the runtimes look it up |
-| `container-initrd` | The generic boot initrd -- one static `urunit`, with `init`, `vz-init` and `urunit-agent` as links to it, in an uncompressed cpio |
+| `container-initrd` | The generic boot initrd -- one static `urunit`, with `init` and `urunit-agent` as links to it, in an uncompressed cpio |
 | `KVER`, `bundle.json` | Kernel version, and the provenance of everything else |
 
 That is the whole bundle, and the list is deliberately short. Everything that
@@ -29,8 +29,7 @@ takes it from. A loose second copy would be two artifacts that have to agree,
 with only the initrd's copy actually booting.
 
 The interesting one is `container-initrd`. The kernel is handed it as `rdinit`,
-and urunit, under the name the runtime boots (`/vz-init` for hull, `/init` on
-Linux), mounts the image's root -- virtiofs, or an overlay on a read-only and a
+and urunit, as `/init` on every host, mounts the image's root -- virtiofs, or an overlay on a read-only and a
 writable disk -- switches to it, and runs the image's command as its child. The
 image itself is never rebuilt or modified. The same binary is the exec agent
 inside the guest, which is what makes `hull exec` work against a stock image,
@@ -42,7 +41,7 @@ Two properties of that file are contracts, not preferences:
   network identity to a private copy of it at run time, and concatenated cpio
   archives only work because the kernel's initramfs loader walks them in
   sequence. A gzipped initrd would accept the append and boot without it.
-- It holds `/urunit` and the links `/init`, `/vz-init` and `/urunit-agent` to
+- It holds `/urunit` and the links `/init` and `/urunit-agent` to
   it, the layout of urunc's `packaging/container-initrd` at `URUNC_REF`. urunit
   picks its role from the name it runs under.
 
@@ -204,8 +203,8 @@ hull's exec path. On a floating branch those drift apart between a hull release
 and an asset rebuild, and the symptom is a guest that boots fine and then
 refuses to exec.
 
-`URUNC_REF` in particular must equal the commit hull's `go.mod` requires
-`github.com/urunc-dev/urunc` at, and `URUNC_REF` in community-images'
+`URUNC_REF` in particular must equal the commit hull's `go.mod` replaces
+`github.com/urunc-dev/urunc` with, and `URUNC_REF` in community-images'
 `images/agent.mk`. Bump all three together; `ci/check-pin-coherence.sh` checks.
 
 Nothing is published by hand. Every change merged to `main` publishes:
@@ -222,8 +221,8 @@ pins move by hand, together with hull and community-images.
 
 Sources, each at the commit `PINS` names:
 
-- [urunc-dev/urunc](https://github.com/urunc-dev/urunc) -- the initrd layout
-  and the `urunit.conf` format
+- [NOFireAI/urunc_fork](https://github.com/NOFireAI/urunc_fork), branch
+  `brig` -- the initrd layout and the `urunit.conf` format
 - [NOFireAI/urunit](https://github.com/NOFireAI/urunit) -- the binary the
   initrd is made of
 - the Linux kernel from kernel.org, checked against `KVER_SHA256`

@@ -8,10 +8,10 @@
 #   boot-assets/PINS            URUNC_REF -- the container-initrd layout and
 #                               the urunit.conf format the signed boot bundle
 #                               is built for.
-#   hull/go.mod                 the version of github.com/urunc-dev/urunc it
-#                               requires (or, while one existed, replaced it
-#                               with) -- the host side of the agent wire
-#                               protocol.
+#   hull/go.mod                 the version github.com/urunc-dev/urunc is
+#                               replaced with (or, without a replace, the one
+#                               it requires) -- the host side of the agent
+#                               wire protocol.
 #   community-images/images/agent.mk
 #                               URUNC_REF -- the urunit-agent compiled into
 #                               every signed guest image.
@@ -51,10 +51,10 @@ AGENT_MK="${AGENT_MK:-https://api.github.com/repos/brig-sh/community-images/cont
 
 # The module path hull requires urunc from, and the repo the other two clone.
 # Checked as well as the commit: a commit that agrees on a repo that does not
-# contain it is not agreement. Until hull #36 this was nofireai/urunc_fork,
-# through a replace directive; the darwin commits now sit on an upstream
-# branch and hull requires them directly.
-WANT_REPO_SLUG="urunc-dev/urunc"
+# contain it is not agreement. The brig line lives on the brig branch of
+# NOFireAI/urunc_fork, which keeps the module path github.com/urunc-dev/urunc,
+# so hull takes it through a replace directive.
+WANT_REPO_SLUG="NOFireAI/urunc_fork"
 
 fail=0
 note() { printf '   %s\n' "$*"; }

@@ -55,9 +55,11 @@ ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>               immutable, first
 ghcr.io/brig-sh/boot-assets:<os>-<arch>                         moving, tracks main
 ghcr.io/brig-sh/guest-kernel:<profile>-<arch>-<kver>-i<inputs>  immutable, one per kernel inputs
 ghcr.io/brig-sh/guest-kernel:<profile>-<arch>                   moving
+ghcr.io/brig-sh/guest-kernel:<profile>-<arch>-<kver>-i<inputs>-source
+                                                                the kernel's source, see License
 ```
 
-Both are signed with cosign, keylessly, by the workflow that published them.
+All three are signed with cosign, keylessly, by the workflow that published them.
 To check a bundle before you boot it:
 
 ```
@@ -108,7 +110,8 @@ costs the consumer one string concatenation and fails loudly instead.
 ```
 make bundle ARCH=arm64          # kernel + initrd (and the agent it needs) into dist/arm64
 make initrd ARCH=arm64          # just the initrd (and the agent it needs)
-make push PLATFORM=darwin-arm64 # push dist/arm64 as the darwin-arm64 bundle
+make push PLATFORM=darwin-arm64 KERNEL_SOURCE=<ref@digest>
+                                # push dist/arm64 as the darwin-arm64 bundle (see License)
 make lint
 ```
 
@@ -171,7 +174,9 @@ A fragment with `CONFIG_RUST=y` builds in the Rust image `PINS` names, with the
 bindgen and libclang the kernel's Rust support needs. A fragment that turns
 `MODULES` off drops what the profile would have built as modules. The build
 writes `EXTRA` beside the kernel: each fragment and source directory with its
-sha256.
+sha256. The fragments and directories themselves go into
+`source/build.tar.gz`, the kernel's corresponding source (see
+[License](#license)).
 
 `kernel/example` is the minimal kernel with Rust, one Rust driver built in and
 modules off. CI builds it on both architectures for every pull request that
@@ -235,6 +240,55 @@ Sources, each at the commit `PINS` names:
 The arm64 path is the one in daily use. The x86_64 kernel boots end to end
 under cloud-hypervisor and QEMU through urunc, which is how brig's Linux bundle
 runs it.
+
+## License
+
+The scripts, workflows and docs in this repo are Apache-2.0, see
+[LICENSE](LICENSE). What they build is licensed separately:
+
+| Artifact | License | Source |
+| --- | --- | --- |
+| The kernel (`Image`, `bzImage`, `vmlinux`) | GPL-2.0-only | `guest-kernel:<tag>-source`, see below |
+| `urunit` in `container-initrd` | Apache-2.0 | [NOFireAI/urunit](https://github.com/NOFireAI/urunit) at `URUNIT_REF` |
+| musl, statically linked into `urunit` | MIT | Alpine's `musl` package, in the build image `urunit/build-urunit.sh` names |
+
+The kernel is published as a binary, so GPL-2.0 section 3 applies. Every
+kernel `build-kernel.yml` publishes has its corresponding source in the same
+GHCR package, under the kernel's immutable tag with `-source` appended:
+
+| File | What it is |
+| --- | --- |
+| `linux-<kver>.tar.xz`, `.tar.sign` | The upstream tarball, unmodified, and kernel.org's signature. The build checks both before it unpacks the tarball |
+| `config` | The `.config` the kernel was built with |
+| `build.tar.gz` | `kernel/build-kernel.sh`, `kernel/inputs-hash.sh`, `PINS`, `kernel/keys` and `LICENSE`; a variant's fragments and driver directories under `extra/` |
+| `SOURCE` | What these are, the builder image, and the command that rebuilds the kernel from them |
+
+The build scripts in `build.tar.gz` are Apache-2.0, so the artifact's
+`org.opencontainers.image.licenses` is `GPL-2.0-only AND Apache-2.0`.
+
+The kernel's manifest names that artifact by digest in its
+`sh.brig.hull-kernel.source` annotation. Each bundle does the same in
+`sh.brig.hull-assets.kernel-source` and in `bundle.json`. `push-bundle.sh`
+refuses to publish a bundle whose kernel has no source recorded.
+
+To fetch the source of the kernel a bundle carries:
+
+```
+src=$(oras manifest fetch ghcr.io/brig-sh/boot-assets:linux-arm64 \
+  | jq -r '.annotations["sh.brig.hull-assets.kernel-source"]')
+oras pull "$src" --output kernel-source
+cat kernel-source/SOURCE
+```
+
+`make kernel` writes the same files to `dist/<arch>/source/`. Whoever
+publishes a variant built from these scripts publishes that directory with it.
+The directory holds the variant's own driver sources, and those are part of the
+kernel too. `make push` needs `KERNEL_SOURCE`, the digest reference of that
+published source:
+
+```
+make push PLATFORM=linux-arm64 KERNEL_SOURCE=ghcr.io/<org>/<repo>@sha256:<digest>
+```
 
 ## AI policy
 

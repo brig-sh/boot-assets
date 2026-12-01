@@ -44,6 +44,12 @@
 #      KERNEL_DIGEST, KERNEL_REF, KERNEL_INPUTS
 #                         the published kernel the bundle carries, recorded in
 #                         bundle.json (set by build-assets.yml)
+#      KERNEL_SOURCE      required: the kernel's corresponding source,
+#                         <registry>/<repo>@<digest>, from the kernel's
+#                         sh.brig.hull-kernel.source annotation. The kernel is
+#                         GPL-2.0-only and the bundle distributes it, so a
+#                         bundle that cannot say where its source is does not
+#                         get published. `make push KERNEL_SOURCE=...` passes it.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -77,6 +83,7 @@ command -v jq >/dev/null || { echo "ERROR: jq is required to resolve the pushed 
 if [ "${COSIGN_SIGN:-0}" = "1" ]; then
   command -v cosign >/dev/null || { echo "ERROR: cosign is required when COSIGN_SIGN=1" >&2; exit 1; }
 fi
+KERNEL_SOURCE="${KERNEL_SOURCE:-}"
 
 commit="${GITHUB_SHA:-$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || echo unknown)}"
 short="${commit:0:7}"
@@ -85,27 +92,6 @@ cd "$dist"
 for f in "$kernel_file" container-initrd KVER; do
   [ -s "$f" ] || { echo "ERROR: $dist/$f is missing or empty" >&2; exit 1; }
 done
-
-# A description of what is in here, so a fetched bundle can be traced back to
-# the exact sources without consulting the registry's own metadata.
-cat > bundle.json <<EOF
-{
-  "schemaVersion": 1,
-  "platform": "$platform",
-  "version": "$version",
-  "commit": "$commit",
-  "kernel": {
-    "file": "$kernel_file",
-    "version": "$(cat KVER)",
-    "ref": "${KERNEL_REF:-}",
-    "digest": "${KERNEL_DIGEST:-}",
-    "inputs": "${KERNEL_INPUTS:-}"
-  },
-  "sources": {
-    "urunc": { "repo": "$URUNC_REPO", "ref": "$URUNC_REF" }
-  }
-}
-EOF
 
 ref="$REGISTRY/$REPO"
 
@@ -122,6 +108,37 @@ if [ "${ALLOW_OVERWRITE:-0}" != "1" ] &&
   echo ">> $ref:$commit_tag is already published, nothing to do"
   exit 0
 fi
+if ! [[ "$KERNEL_SOURCE" =~ ^[^@[:space:]]+/[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
+  echo "ERROR: KERNEL_SOURCE is '$KERNEL_SOURCE', want <registry>/<repo>@sha256:<64 hex>." >&2
+  echo "       The kernel is GPL-2.0-only. Name the source artifact build-kernel.yml published" >&2
+  echo "       with it, as in its sh.brig.hull-kernel.source annotation (see README, License)." >&2
+  exit 1
+fi
+
+# A description of what is in here, so a fetched bundle can be traced back to
+# the exact sources without consulting the registry's own metadata. Written
+# only now, so a run that stops above leaves the last one in place.
+cat > bundle.json <<EOF
+{
+  "schemaVersion": 1,
+  "platform": "$platform",
+  "version": "$version",
+  "commit": "$commit",
+  "kernel": {
+    "file": "$kernel_file",
+    "version": "$(cat KVER)",
+    "ref": "${KERNEL_REF:-}",
+    "digest": "${KERNEL_DIGEST:-}",
+    "inputs": "${KERNEL_INPUTS:-}",
+    "license": "GPL-2.0-only",
+    "source": "$KERNEL_SOURCE"
+  },
+  "sources": {
+    "urunc": { "repo": "$URUNC_REPO", "ref": "$URUNC_REF" }
+  }
+}
+EOF
+
 # The version tag names the first commit at that VERSION and never moves, so
 # a consumer pinning it keeps the bundle it pinned.
 tags="$commit_tag,$platform"
@@ -137,7 +154,9 @@ oras push \
   --annotation "org.opencontainers.image.source=https://github.com/brig-sh/boot-assets" \
   --annotation "org.opencontainers.image.version=$version" \
   --annotation "org.opencontainers.image.revision=$commit" \
+  --annotation "org.opencontainers.image.licenses=GPL-2.0-only AND Apache-2.0 AND MIT" \
   --annotation "sh.brig.hull-assets.kernel-digest=${KERNEL_DIGEST:-}" \
+  --annotation "sh.brig.hull-assets.kernel-source=$KERNEL_SOURCE" \
   --annotation "sh.brig.hull-assets.platform=$platform" \
   --annotation "sh.brig.hull-assets.kernel-version=$(cat KVER)" \
   --annotation "sh.brig.hull-assets.urunc-ref=$URUNC_REF" \

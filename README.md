@@ -205,7 +205,10 @@ refuses to exec.
 
 `URUNC_REF` in particular must equal the commit hull's `go.mod` replaces
 `github.com/urunc-dev/urunc` with, and `URUNC_REF` in community-images'
-`images/agent.mk`. Bump all three together; `ci/check-pin-coherence.sh` checks.
+`images/agent.mk`. boot-assets moves first and publishes; hull and
+community-images follow it to the same commits. `ci/check-pin-coherence.sh`
+fails on a pin that is wrong here, and reports a consumer that has not followed
+yet; `COHERENCE_STRICT=1` fails on that too.
 
 Nothing is published by hand. Every change merged to `main` publishes:
 `build-kernel.yml` builds and signs the kernel when its inputs changed (the tag

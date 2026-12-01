@@ -106,3 +106,21 @@ jobs:
             ./initrd/build-container-initrd.sh "${{ matrix.arch }}" \
               "dist/${{ matrix.arch }}/container-initrd" \
               "dist/${{ matrix.arch }}/payload"
+      # The EMBED path a variant uses to build a program into urunit: the
+      # fixture in urunit/example, built static for the arch, must end up in
+      # the binary with the name it was given.
+      - name: Build urunit with an embedded program
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/urunit/example":/src:ro -v "$RUNNER_TEMP":/out alpine:3.21 \
+            sh -euc 'apk add --no-cache build-base >/dev/null; gcc -static -O2 -o /out/ready /src/ready.c'
+          EMBED="$RUNNER_TEMP/ready" EMBED_NAME=ready-check EMBED_WHEN=/dev/null EMBED_READY=--ready-fd \
+            ./urunit/build-urunit.sh "$ARCH" "dist/$ARCH/urunit-embed"
+          plain=$(stat -c%s "dist/$ARCH/urunit")
+          embed=$(stat -c%s "dist/$ARCH/urunit-embed")
+          echo "urunit: $plain bytes, with the program: $embed bytes"
+          [ "$embed" -gt "$plain" ] || { echo "::error::urunit did not grow with EMBED"; exit 1; }
+          names=$(strings -n 6 "dist/$ARCH/urunit-embed")
+          grep -qx ready-check <<< "$names" || { echo "::error::EMBED_NAME is not in urunit"; exit 1; }

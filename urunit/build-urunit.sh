@@ -8,7 +8,15 @@
 # libc being present. That is the same recipe as urunit's own Dockerfile, run
 # for the target platform so the host compiler builds natively.
 #
-# Usage: ./build-urunit.sh <arm64|x86_64> [OUT_FILE]
+# EMBED builds a static program into urunit, which the early init starts before
+# the root is mounted (urunit's "Embedded program"): the initrd stays one file.
+# EMBED is a host path to a static binary for the target architecture;
+# EMBED_NAME, EMBED_WHEN and EMBED_READY pass through to urunit's build as they
+# are, and unset they keep urunit's defaults. A variant uses this the way it
+# uses EXTRA_SRC for the kernel.
+#
+# Usage: [EMBED=<path> [EMBED_NAME=..] [EMBED_WHEN=..] [EMBED_READY=..]] \
+#          ./build-urunit.sh <arm64|x86_64> [OUT_FILE]
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -46,14 +54,31 @@ fi
 
 mkdir -p "$(dirname "$out")"
 stage="$(mktemp -d)"
+# The embedded program, copied next to the output so the container mounts one
+# directory: a docker daemon in a sidecar sees only the workspace volume.
+embed_in=""
+if [ -n "${EMBED:-}" ]; then
+  [ -f "$EMBED" ] || { echo "ERROR: EMBED='$EMBED' is not a file" >&2; exit 1; }
+  cp "$EMBED" "$stage/embed"
+  embed_in=/out/embed
+  echo ">> embedding $(basename "$EMBED") ($(wc -c < "$EMBED" | tr -d ' ') bytes) as ${EMBED_NAME:-embedded}"
+fi
 echo ">> building urunit for $docker_platform from urunit@${URUNIT_REF:0:12}"
 docker run --rm --platform "$docker_platform" \
   -v "$src":/src:ro -v "$stage":/out \
+  -e EMBED_IN="$embed_in" -e EMBED_NAME="${EMBED_NAME:-}" \
+  -e EMBED_WHEN="${EMBED_WHEN:-}" -e EMBED_READY="${EMBED_READY:-}" \
   alpine:3.21 sh -euxc '
     apk add --no-cache build-base linux-headers >/dev/null
     cp -a /src /build
     cd /build
-    make static
+    if [ -n "$EMBED_IN" ]; then
+      set -- EMBED="$EMBED_IN" EMBED_WHEN="$EMBED_WHEN" EMBED_READY="$EMBED_READY"
+      [ -z "$EMBED_NAME" ] || set -- "$@" EMBED_NAME="$EMBED_NAME"
+      make static "$@"
+    else
+      make static
+    fi
     cp dist/urunit_static /out/urunit
   '
 

@@ -23,6 +23,8 @@ EXTRA_SRC ?=
 #? VERSION Bundle version; also the immutable registry tag prefix
 VERSION := $(shell cat $(CURDIR)/VERSION)
 #? DIST Output directory (default: ${CWD}/dist/${ARCH})
+#? EMBED A static program to build into urunit, started before the root mount
+EMBED ?=
 DIST    ?= $(CURDIR)/dist/$(ARCH)
 
 KERNEL_FILE := $(if $(filter arm64,$(ARCH)),Image,bzImage)
@@ -59,7 +61,7 @@ initrd: urunit
 ## urunit Build urunit, the static C binary the initrd is made of, for ARCH.
 .PHONY: urunit
 urunit:
-	$(CURDIR)/urunit/build-urunit.sh $(ARCH) $(DIST)/urunit
+	EMBED="$(EMBED)" $(CURDIR)/urunit/build-urunit.sh $(ARCH) $(DIST)/urunit
 
 ## push Push DIST to the registry as PLATFORM (e.g. make push PLATFORM=darwin-arm64).
 .PHONY: push

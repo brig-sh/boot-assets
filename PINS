@@ -30,7 +30,7 @@
 # ci/check-pin-coherence.sh holds the two together.
 URUNC_REPO=https://github.com/NOFireAI/urunc_fork
 URUNC_BRANCH=brig
-URUNC_REF=4b4e8a72f61878062862171c93ee96005f58bdfe
+URUNC_REF=ce4d45380e4e25dcfd64e2e26ae75a1c8aceaf16
 
 # NOFireAI/urunit -- the static C binary that is the whole initrd: the early
 # init (/init on every host, including the overlay root on a read-only and a
@@ -41,11 +41,12 @@ URUNC_REF=4b4e8a72f61878062862171c93ee96005f58bdfe
 #
 # nofire, not main: main tracks upstream nubificus/urunit, and nofire carries
 # our stack on top of it. This commit runs one early init, /init, on every host,
-# sets the host name from /urunc-hostname and has EMBED, a program built into
-# urunit, which a stock build leaves out.
+# sets the host name from /urunc-hostname, queues a burst of exec connections
+# on the agent's listeners, and has EMBED, a program built into urunit, which
+# a stock build leaves out.
 URUNIT_REPO=https://github.com/NOFireAI/urunit
 URUNIT_BRANCH=nofire
-URUNIT_REF=eddeae7b54f0b3a9aa4c4655670147675bb29502
+URUNIT_REF=1fc32bd3e8602b87b26101241e9d2ec2a11b6ed0
 
 # Guest kernel. 6.18 LTS.
 #

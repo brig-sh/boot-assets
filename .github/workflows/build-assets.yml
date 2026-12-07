@@ -146,7 +146,7 @@ jobs:
       - name: Keep temp dirs on the work volume
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
-      - uses: oras-project/setup-oras@005458ad77f1c8facd38a094e4af2e69e5607ff4 # v2.0.2
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
 
       # Digits in the character class, not just letters: the digest pins are
       # named KVER_SHA256 / RUST_IMAGE_DIGEST_*, and [A-Z_]+ skipped them silently.
@@ -157,9 +157,9 @@ jobs:
       - name: Install cpio
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends cpio
 
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v2.5.3
+          cosign-release: v2.6.6
 
       - name: Fetch the kernel
         id: kernel
@@ -257,9 +257,9 @@ jobs:
 
       - name: Install cosign
         if: env.PUBLISH == 'true' && steps.kernel.outputs.skip != 'true'
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v2.5.3
+          cosign-release: v2.6.6
 
       - name: Push bundles
         if: env.PUBLISH == 'true' && steps.kernel.outputs.skip != 'true'

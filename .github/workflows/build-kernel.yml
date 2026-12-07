@@ -119,7 +119,7 @@ jobs:
       - name: Read pins
         run: grep -E '^[A-Z0-9_]+=' PINS >> "$GITHUB_ENV"
 
-      - uses: oras-project/setup-oras@005458ad77f1c8facd38a094e4af2e69e5607ff4 # v2.0.2
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
 
       # The immutable tag names the kernel's inputs, not the commit: the same
       # inputs make the same kernel, so a publish that finds the tag already
@@ -250,9 +250,9 @@ jobs:
 
       - name: Sign the kernel
         if: env.PUBLISH == 'true' && steps.tag.outputs.exists != 'true'
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v2.5.3
+          cosign-release: v2.6.6
 
       - name: cosign sign the pushed digest
         if: env.PUBLISH == 'true' && steps.tag.outputs.exists != 'true'

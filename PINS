@@ -3,20 +3,20 @@
 # Everything here is pinned to an exact commit. The bundle hull downloads has to
 # match the runtime that consumes it -- the initrd payload layout is a contract
 # between build-container-initrd.sh and urunc's AugmentInitrdForContainerBoot,
-# and the agent wire protocol is a contract between urunit-agent and hull's exec
+# and the agent wire protocol is a contract between urunit and hull's exec
 # path. A floating branch would let those drift apart between a hull release and
 # an asset rebuild, and the failure shows up as a guest that boots and then
 # refuses to exec.
 #
-# URUNC_REF must stay equal to the commit hull's go.mod pins in its
+# URUNC_REF must stay equal to the commit that hull's internal/urunckeys/go.mod
+# pins with this line:
 #   replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork <pseudo-version>
-# line, and to URUNC_REF in community-images' images/agent.mk, which is what
-# compiles the urunit-agent into every published guest image. Three places,
-# one commit; bump them together, in the same change on all three sides.
+# That is the urunc the brig-standalone-linux bundle ships. URUNIT_REF must stay
+# equal to URUNIT_REF in community-images' images/agent.mk, which builds the
+# same urunit into every published guest image. Bump each pair together.
 #
 # ci/check-pin-coherence.sh enforces that, on every push and pull request here
-# and once a day besides. It used to be a request in this comment, and
-# community-images spent a while on a floating branch on a different line.
+# and once a day besides.
 #
 # Sourced by the build scripts and by the workflows. Shell syntax, no spaces
 # around "=", values unquoted.

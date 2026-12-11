@@ -1,38 +1,42 @@
 #!/usr/bin/env bash
 #
-# Assert that the three places pinning urunc still name the same commit, or
-# report which consumer has not followed boot-assets yet.
+# Assert that the guest-component pins still name the same commits, or report
+# which consumer has not followed boot-assets yet.
 #
-# The pin exists in three repositories because three different things are built
-# from it, and all three have to agree or the guest does not work:
+# urunc is pinned in two places:
 #
 #   boot-assets/PINS            URUNC_REF -- the container-initrd layout and
 #                               the urunit.conf format the signed boot bundle
 #                               is built for.
-#   hull/go.mod                 the version github.com/urunc-dev/urunc is
-#                               replaced with (or, without a replace, the one
-#                               it requires) -- the host side of the agent
-#                               wire protocol.
+#   hull/internal/urunckeys/go.mod
+#                               the urunc the brig-standalone-linux bundle
+#                               ships, which writes urunit.conf and appends it
+#                               to this initrd on Linux.
+#
+# urunit is pinned in three:
+#
+#   boot-assets/PINS            URUNIT_REF -- the initrd's init and agent.
 #   community-images/images/agent.mk
-#                               URUNC_REF -- the urunit-agent compiled into
-#                               every signed guest image.
+#                               URUNIT_REF -- the same binary in every signed
+#                               guest image.
+#   urunc packaging/container-initrd/urunit.pin, at URUNC_REF
+#                               the urunit that urunc is tested with.
 #
-# PINS already says "bump both together, in the same PR on both sides", and
-# saying it is not enforcing it: community-images spent a while on a floating
-# branch on a different line entirely, so the agent inside the published guest
-# images was built from different source than the protocol it had to speak.
-# PINS describes what that looks like from the outside -- a guest that boots
-# and then refuses to exec -- which is a long way from the change that caused
-# it.
+# hull's root go.mod and community-images' agent.mk pinned urunc too, before
+# hull took the guest side it needs on macOS into its own code and the guest
+# images moved to urunit as the exec agent. While either file still names a
+# urunc, it is compared the same way, as a consumer that may lag; once it
+# names none, there is nothing to compare.
 #
-# The signature does not help here. Every one of those three artifacts can be
-# signed, verified and mutually incompatible at the same time; provenance says
-# who built a thing, never that it agrees with the thing next to it.
+# A signature does not help here. All of these artifacts can be signed,
+# verified and mutually incompatible at the same time; provenance says who
+# built a thing, never that it agrees with the thing next to it.
 #
 # Sources default to the public GitHub copies and can be pointed at local
 # checkouts instead:
 #
-#   HULL_GO_MOD=/path/to/hull/go.mod \
+#   HULL_GO_MOD=/path/to/hull/internal/urunckeys/go.mod \
+#   HULL_ROOT_GO_MOD=/path/to/hull/go.mod \
 #   AGENT_MK=/path/to/community-images/images/agent.mk \
 #     ./ci/check-pin-coherence.sh
 #
@@ -47,12 +51,13 @@ PINS_FILE="${PINS_FILE:-$repo_root/PINS}"
 # The contents API rather than raw.githubusercontent.com: it takes a token, so
 # it keeps working if either repo goes private, and its
 # authenticated rate limit is one a CI job cannot walk into by accident.
-HULL_GO_MOD="${HULL_GO_MOD:-https://api.github.com/repos/brig-sh/hull/contents/go.mod?ref=main}"
+HULL_GO_MOD="${HULL_GO_MOD:-https://api.github.com/repos/brig-sh/hull/contents/internal/urunckeys/go.mod?ref=main}"
+HULL_ROOT_GO_MOD="${HULL_ROOT_GO_MOD:-https://api.github.com/repos/brig-sh/hull/contents/go.mod?ref=main}"
 AGENT_MK="${AGENT_MK:-https://api.github.com/repos/brig-sh/community-images/contents/images/agent.mk?ref=main}"
 
-# The module path hull requires urunc from, and the repo the other two clone.
-# Checked as well as the commit: a commit that agrees on a repo that does not
-# contain it is not agreement. The brig line lives on the brig branch of
+# The module path hull replaces urunc with, and the repo PINS names. Checked
+# as well as the commit: a commit that agrees on a repo that does not contain
+# it is not agreement. The brig line lives on the brig branch of
 # NOFireAI/urunc_fork, which keeps the module path github.com/urunc-dev/urunc,
 # so hull takes it through a replace directive.
 WANT_REPO_SLUG="NOFireAI/urunc_fork"
@@ -118,7 +123,7 @@ esac
 short="$(printf '%s' "$pins_ref" | cut -c1-12)"
 note "boot-assets/PINS           $pins_ref  ($pins_repo)"
 
-# ---- 2. hull/go.mod: the pseudo-version ----
+# ---- 2. hull/internal/urunckeys/go.mod: the pseudo-version ----
 #
 # v0.8.1-0.20260907203506-f02da0c7e57a -- the trailing field is the commit,
 # abbreviated to 12 characters, which is all go.mod ever records. Compared as a
@@ -136,7 +141,7 @@ if [ -z "$go_line" ]; then
     head -1)"
 fi
 if [ -z "$go_line" ]; then
-  bad "hull/go.mod neither requires nor replaces github.com/urunc-dev/urunc"
+  bad "hull urunckeys/go.mod neither requires nor replaces github.com/urunc-dev/urunc"
 else
   go_module="$(printf '%s' "$go_line" | awk '{print $1}')"
   go_version="$(printf '%s' "$go_line" | awk '{print $2}')"
@@ -148,65 +153,60 @@ else
   # path instead.
   case "$go_module" in
     "github.com/$WANT_REPO_SLUG") : ;;
-    *) lag "hull/go.mod takes urunc from '$go_module', not github.com/$WANT_REPO_SLUG" ;;
+    *) lag "hull urunckeys/go.mod takes urunc from '$go_module', not github.com/$WANT_REPO_SLUG" ;;
   esac
   case "$go_short" in
     ????????????)
       case "$go_short" in
-        *[!0-9a-f]*) bad "hull/go.mod version '$go_version' has no commit suffix" ;;
+        *[!0-9a-f]*) bad "hull urunckeys/go.mod version '$go_version' has no commit suffix" ;;
       esac
       ;;
-    *) bad "hull/go.mod pins '$go_version', which is not a pseudo-version with a commit" ;;
+    *) bad "hull urunckeys/go.mod pins '$go_version', which is not a pseudo-version with a commit" ;;
   esac
-  note "hull/go.mod                $go_version  ($go_module)"
+  note "hull urunckeys/go.mod      $go_version  ($go_module)"
   if [ "$go_short" != "$short" ]; then
-    lag "hull/go.mod is on $go_short, boot-assets/PINS is on $short"
+    lag "hull urunckeys/go.mod is on $go_short, boot-assets/PINS is on $short"
   fi
 fi
 
-# ---- 3. community-images/images/agent.mk: URUNC_REF ----
+# ---- 2b. the urunc pins that are going away: hull's root go.mod, agent.mk ----
+root_mod="$(read_source "$HULL_ROOT_GO_MOD")"
+root_line="$(printf '%s\n' "$root_mod" |
+  sed -n 's|^[[:space:]]*replace[[:space:]]\{1,\}github.com/urunc-dev/urunc[[:space:]]*=>[[:space:]]*\(.*\)$|\1|p' |
+  head -1)"
+if [ -n "$root_line" ]; then
+  root_version="$(printf '%s' "$root_line" | awk '{print $2}')"
+  note "hull go.mod                $root_version"
+  if [ "${root_version##*-}" != "$short" ]; then
+    lag "hull go.mod is on ${root_version##*-}, boot-assets/PINS is on $short"
+  fi
+fi
 agent_mk="$(read_source "$AGENT_MK")"
-mk_ref="$(printf '%s\n' "$agent_mk" |
+mk_urunc="$(printf '%s\n' "$agent_mk" |
   sed -n 's/^URUNC_REF[[:space:]]*?\{0,1\}=[[:space:]]*\([^ #]*\).*/\1/p' | head -1)"
-mk_repo="$(printf '%s\n' "$agent_mk" |
-  sed -n 's/^URUNC_REPO[[:space:]]*?\{0,1\}=[[:space:]]*\([^ #]*\).*/\1/p' | head -1)"
-if [ -z "$mk_ref" ]; then
-  bad "community-images/images/agent.mk has no URUNC_REF"
-else
-  note "community-images/agent.mk  $mk_ref  ($mk_repo)"
-  case "$mk_ref" in
-    ????????????????????????????????????????)
-      case "$mk_ref" in
-        *[!0-9a-f]*) bad "agent.mk URUNC_REF is not a hex commit: '$mk_ref'" ;;
-      esac
-      ;;
-    *)
-      bad "agent.mk URUNC_REF is '$mk_ref', not a commit. A branch floats: the"
-      bad "  agent inside the published images stops matching the protocol hull speaks."
-      ;;
+if [ -n "$mk_urunc" ]; then
+  mk_urunc_repo="$(printf '%s\n' "$agent_mk" |
+    sed -n 's/^URUNC_REPO[[:space:]]*?\{0,1\}=[[:space:]]*\([^ #]*\).*/\1/p' | head -1)"
+  note "community-images/agent.mk  $mk_urunc  (urunc, $mk_urunc_repo)"
+  case "$mk_urunc" in
+    *[!0-9a-f]*) lag "agent.mk URUNC_REF is not a commit: '$mk_urunc'" ;;
+    ????????????????????????????????????????) : ;;
+    *) lag "agent.mk URUNC_REF is not a full 40-character commit: '$mk_urunc'" ;;
   esac
-  # Same anchoring as above, and an absent URUNC_REPO is no longer accepted:
-  # "" matched the old pattern, so deleting the line entirely was a way to opt
-  # out of the repository check while keeping the commit check happy.
-  case "$mk_repo" in
-    "https://github.com/$WANT_REPO_SLUG"|"github.com/$WANT_REPO_SLUG") : ;;
-    "") bad "agent.mk has no URUNC_REPO; the commit alone does not say which repository it is in" ;;
-    *) lag "agent.mk URUNC_REPO is '$mk_repo', not github.com/$WANT_REPO_SLUG" ;;
+  case "${mk_urunc_repo#https://}" in
+    "github.com/$WANT_REPO_SLUG"|"github.com/$WANT_REPO_SLUG.git") : ;;
+    *) lag "agent.mk takes urunc from '$mk_urunc_repo', not github.com/$WANT_REPO_SLUG" ;;
   esac
-  if [ "$mk_ref" != "$pins_ref" ]; then
-    lag "agent.mk is on $mk_ref, boot-assets/PINS is on $pins_ref"
+  if [ "$mk_urunc" != "$pins_ref" ]; then
+    lag "agent.mk is on $(printf '%s' "$mk_urunc" | cut -c1-12), boot-assets/PINS is on $short"
   fi
 fi
 
-# ---- 4. urunit: PINS and agent.mk ----
+# ---- 3. urunit: PINS and agent.mk ----
 #
-# urunit is the guest's init, and community-images compiles it into every
-# published image while boot-assets builds it into the initrd. Two copies of
-# the same program, so the same argument as URUNC_REF applies: if they drift,
-# the guest that boots is not the guest that was tested.
-#
-# There is no third site here -- hull consumes urunit through the initrd
-# rather than as a module -- so this compares two, not three.
+# urunit is the guest's init and exec agent. community-images compiles it into
+# every published image, and boot-assets builds it into the initrd. If the two
+# drift, the guest that boots is not the guest that was tested.
 pins_urunit="$(sed -n 's/^URUNIT_REF=\([^ #]*\).*/\1/p' "$PINS_FILE" | head -1)"
 mk_urunit="$(printf '%s\n' "$agent_mk" |
   sed -n 's/^URUNIT_REF[[:space:]]*?\{0,1\}=[[:space:]]*\([^ #]*\).*/\1/p' | head -1)"
@@ -258,7 +258,7 @@ else
   fi
 fi
 
-# ---- 5. urunit: PINS and urunc's own urunit.pin ----
+# ---- 4. urunit: PINS and urunc's own urunit.pin ----
 #
 # urunc writes urunit.conf, and the urunit it is tested with is the one its
 # packaging/container-initrd/urunit.pin names at URUNC_REF. The initrd here has
@@ -277,10 +277,9 @@ fi
 
 if [ "$fail" != 0 ]; then
   echo "!! a guest-component pin has diverged." >&2
-  echo "   urunc moves in all three at once:" >&2
+  echo "   urunc moves in both at once:" >&2
   echo "     boot-assets/PINS  URUNC_REF" >&2
-  echo "     hull/go.mod       require github.com/$WANT_REPO_SLUG <pseudo-version>" >&2
-  echo "     community-images/images/agent.mk  URUNC_REF" >&2
+  echo "     hull/internal/urunckeys/go.mod  replace => github.com/$WANT_REPO_SLUG <pseudo-version>" >&2
   echo "   urunit moves in all three at once:" >&2
   echo "     boot-assets/PINS  URUNIT_REF" >&2
   echo "     community-images/images/agent.mk  URUNIT_REF" >&2
@@ -295,4 +294,4 @@ if [ "$lagged" != 0 ]; then
   exit 0
 fi
 
-echo ">> OK. all three pin urunc at $pins_ref, and all three pin urunit at $pins_urunit"
+echo ">> OK. both pin urunc at $pins_ref, and all three pin urunit at $pins_urunit"

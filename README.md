@@ -208,12 +208,14 @@ hull's exec path. On a floating branch those drift apart between a hull release
 and an asset rebuild, and the symptom is a guest that boots fine and then
 refuses to exec.
 
-`URUNC_REF` in particular must equal the commit hull's `go.mod` replaces
-`github.com/urunc-dev/urunc` with, and `URUNC_REF` in community-images'
-`images/agent.mk`. boot-assets moves first and publishes; hull and
-community-images follow it to the same commits. `ci/check-pin-coherence.sh`
-fails on a pin that is wrong here, and reports a consumer that has not followed
-yet; `COHERENCE_STRICT=1` fails on that too.
+`URUNC_REF` must equal the commit hull's `internal/urunckeys/go.mod` replaces
+`github.com/urunc-dev/urunc` with, the urunc the Linux bundle ships.
+`URUNIT_REF` must equal `URUNIT_REF` in community-images' `images/agent.mk`,
+and the urunit that urunc's `urunit.pin` names at `URUNC_REF`. boot-assets
+moves first and publishes; hull and community-images follow it to the same
+commits. `ci/check-pin-coherence.sh` fails on a pin that is wrong here, and
+reports a consumer that has not followed yet; `COHERENCE_STRICT=1` fails on
+that too.
 
 Nothing is published by hand. Every change merged to `main` publishes:
 `build-kernel.yml` builds and signs the kernel when its inputs changed (the tag

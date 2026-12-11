@@ -9,11 +9,12 @@ name: CI
 # interesting failures live (a link that stopped being installed, a urunit
 # built for the wrong arch, an initrd that someone gzipped).
 #
-# The pins job checks the urunc commit against hull and community-images. It
-# lives here because this is where the contract is written down (see PINS) and
-# because this workflow runs on every push and pull request with no paths
-# filter. The daily schedule is the other half: two of the three pins live
-# elsewhere, so drift has to be caught on a clock as well as on a change here.
+# The pins job checks the urunc commit against hull, and the urunit commit
+# against community-images and urunc. It lives here because this is where the
+# contract is written down (see PINS) and because this workflow runs on every
+# push and pull request with no paths filter. The daily schedule is the other
+# half: the other pins live elsewhere, so drift has to be caught on a clock as
+# well as on a change here.
 #
 # Every job runs on the brig-sh self-hosted runners, and none of them runs for
 # a pull request from a fork: those pods are privileged and share the node's

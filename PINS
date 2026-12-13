@@ -30,7 +30,7 @@
 # ci/check-pin-coherence.sh holds the two together.
 URUNC_REPO=https://github.com/NOFireAI/urunc_fork
 URUNC_BRANCH=brig
-URUNC_REF=8597bb477c13b96f97bfff86a94681d7b80ca431
+URUNC_REF=c8f33802c36bf823eca7a54545154f2f922878e7
 
 # NOFireAI/urunit -- the static C binary that is the whole initrd: the early
 # init (/init on every host, including the overlay root on a read-only and a
@@ -40,14 +40,14 @@ URUNC_REF=8597bb477c13b96f97bfff86a94681d7b80ca431
 # init!". It also stops the application on the ACPI power button.
 #
 # nofire: main tracks upstream nubificus/urunit, and nofire carries our stack
-# on top of it. This commit adds the go/ module urunc and hull import
-# (agentproto, termfilter) to 1fc32bd, with the same C sources: one early
-# init, /init, on every host, the host name from /urunc-hostname, a burst of
-# exec connections queued on the agent's listeners, and EMBED, a program
-# built into urunit, which a stock build leaves out.
+# on top of it: the go/ module urunc and hull import (agentproto,
+# termfilter), one early init, /init, on every host, the host name from
+# /urunc-hostname, a burst of exec connections queued on the agent's
+# listeners, HOME for the application from /etc/passwd as runc sets it, and
+# EMBED, a program built into urunit, which a stock build leaves out.
 URUNIT_REPO=https://github.com/NOFireAI/urunit
 URUNIT_BRANCH=nofire
-URUNIT_REF=4245bf92977de893200e624d04cf2a94d89c62db
+URUNIT_REF=92c171c0703ded2607c3c37945d4a1e5eb958efd
 
 # Guest kernel. 6.18 LTS.
 #

@@ -16,6 +16,8 @@
 ARCH    ?= $(shell uname -m | sed -e 's/aarch64/arm64/' -e 's/amd64/x86_64/')
 #? PROFILE Kernel profile: minimal (headless), desktop (adds the GUI stack) or nested (adds KVM and vhost)
 PROFILE ?= minimal
+#? FLAVOR Bundle flavor for push and pull: empty (the default bundle) or nested
+FLAVOR ?=
 #? EXTRA_CONFIG Kernel config fragments applied after PROFILE, colon-separated
 EXTRA_CONFIG ?=
 #? EXTRA_SRC Driver directories built into the kernel as drivers/<name>, colon-separated
@@ -69,12 +71,12 @@ urunit:
 .PHONY: push
 push:
 	@test -n "$(PLATFORM)" || { echo "set PLATFORM=<os>-<arch>, e.g. darwin-arm64" >&2; exit 1; }
-	KERNEL_SOURCE="$(KERNEL_SOURCE)" $(CURDIR)/oci/push-bundle.sh $(PLATFORM) $(DIST) $(VERSION)
+	KERNEL_SOURCE="$(KERNEL_SOURCE)" FLAVOR="$(FLAVOR)" $(CURDIR)/oci/push-bundle.sh $(PLATFORM) $(DIST) $(VERSION)
 
 ## pull Fetch this host's bundle into the runtimes' asset directory.
 .PHONY: pull
 pull:
-	$(CURDIR)/oci/pull-bundle.sh $(VERSION)
+	FLAVOR="$(FLAVOR)" $(CURDIR)/oci/pull-bundle.sh $(VERSION)
 
 ## lint Shellcheck every script in the repo.
 .PHONY: lint

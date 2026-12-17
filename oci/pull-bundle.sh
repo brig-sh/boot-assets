@@ -13,6 +13,7 @@
 # and BRIG_BOOT_ASSETS / HULL_BOOT_ASSETS override it, as they do there.
 #
 # Usage: ./pull-bundle.sh [VERSION] [DEST_DIR]
+#   FLAVOR=nested pulls the nested bundle instead of the default one.
 set -euo pipefail
 
 REGISTRY="${REGISTRY:-ghcr.io/brig-sh}"
@@ -34,6 +35,11 @@ esac
 [ -n "$dest" ] || dest="$default_dest"
 
 platform="$os-$arch"
+case "${FLAVOR:-}" in
+  "") ;;
+  nested) platform="$platform-nested" ;;
+  *) echo "ERROR: unknown FLAVOR '$FLAVOR' (want: empty or nested)" >&2; exit 1 ;;
+esac
 # The moving tag when no version is given; the immutable one when there is.
 tag="$platform"
 [ -n "$version" ] && tag="$version-$platform"

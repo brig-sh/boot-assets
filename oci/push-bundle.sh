@@ -15,6 +15,10 @@
 #                                                               commit at that version
 #   ghcr.io/brig-sh/boot-assets:<os>-<arch>                     moving, tracks latest
 #
+# A flavor other than the default carries another kernel profile with the same
+# initrd, under the same three tags with -<flavor> appended:
+# <os>-<arch>-nested and so on.
+#
 # Every merge to main publishes, so a run that finds its commit's tag already
 # there has nothing to do and stops; and the version tag is set once, by the
 # first commit at that VERSION, and never moved. ALLOW_OVERWRITE=1 replaces the
@@ -40,6 +44,8 @@
 #   e.g. ./push-bundle.sh darwin-arm64 dist/arm64 v0.1.0
 #
 # Env: COSIGN_SIGN=1      sign the pushed digest (keyless)
+#      FLAVOR             empty for the default bundle (the minimal kernel),
+#                         or nested (the nested kernel)
 #      ALLOW_OVERWRITE=1  replace the commit's tag and move the version tag
 #      KERNEL_DIGEST, KERNEL_REF, KERNEL_INPUTS
 #                         the published kernel the bundle carries, recorded in
@@ -74,6 +80,12 @@ case "$platform" in
   linux-amd64)              kernel_file=bzImage ;;
   *) echo "ERROR: unknown platform '$platform' (want: darwin-arm64|linux-arm64|linux-amd64)" >&2; exit 1 ;;
 esac
+FLAVOR="${FLAVOR:-}"
+case "$FLAVOR" in
+  "")     flavor=default; suffix= ;;
+  nested) flavor=nested; suffix=-nested ;;
+  *) echo "ERROR: unknown FLAVOR '$FLAVOR' (want: empty or nested)" >&2; exit 1 ;;
+esac
 
 command -v oras >/dev/null || { echo "ERROR: oras is required" >&2; exit 1; }
 # Checked here rather than where they are used, because both are needed *after*
@@ -102,7 +114,7 @@ ref="$REGISTRY/$REPO"
 # A registry that is unreachable or refuses auth looks the same as an absent
 # tag here. That is acceptable only because the push immediately after would
 # fail for the same reason.
-commit_tag="$version-$short-$platform"
+commit_tag="$version-$short-$platform$suffix"
 if [ "${ALLOW_OVERWRITE:-0}" != "1" ] &&
    oras manifest fetch "$ref:$commit_tag" --descriptor >/dev/null 2>&1; then
   echo ">> $ref:$commit_tag is already published, nothing to do"
@@ -122,6 +134,7 @@ cat > bundle.json <<EOF
 {
   "schemaVersion": 1,
   "platform": "$platform",
+  "flavor": "$flavor",
   "version": "$version",
   "commit": "$commit",
   "kernel": {
@@ -141,10 +154,10 @@ EOF
 
 # The version tag names the first commit at that VERSION and never moves, so
 # a consumer pinning it keeps the bundle it pinned.
-tags="$commit_tag,$platform"
+tags="$commit_tag,$platform$suffix"
 if [ "${ALLOW_OVERWRITE:-0}" = "1" ] ||
-   ! oras manifest fetch "$ref:$version-$platform" --descriptor >/dev/null 2>&1; then
-  tags="$tags,$version-$platform"
+   ! oras manifest fetch "$ref:$version-$platform$suffix" --descriptor >/dev/null 2>&1; then
+  tags="$tags,$version-$platform$suffix"
 fi
 
 echo ">> pushing $ref:{${tags}}"
@@ -158,6 +171,7 @@ oras push \
   --annotation "sh.brig.hull-assets.kernel-digest=${KERNEL_DIGEST:-}" \
   --annotation "sh.brig.hull-assets.kernel-source=$KERNEL_SOURCE" \
   --annotation "sh.brig.hull-assets.platform=$platform" \
+  --annotation "sh.brig.hull-assets.flavor=$flavor" \
   --annotation "sh.brig.hull-assets.kernel-version=$(cat KVER)" \
   --annotation "sh.brig.hull-assets.urunc-ref=$URUNC_REF" \
   "$kernel_file:application/vnd.nofire.hull-assets.kernel" \
@@ -211,6 +225,6 @@ fi
 #
 # Relative on purpose: this script cd'd into $dist above, so naming $dist
 # again would look for it one level deeper than it is.
-echo "$platform $ref@$digest" >> pushed-digests.txt
+echo "$platform$suffix $ref@$digest" >> pushed-digests.txt
 
 echo ">> OK. $ref:$commit_tag ($digest)"

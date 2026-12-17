@@ -130,6 +130,10 @@ fi
 # A description of what is in here, so a fetched bundle can be traced back to
 # the exact sources without consulting the registry's own metadata. Written
 # only now, so a run that stops above leaves the last one in place.
+#
+# capabilities names the guest features this initrd's urunit has, which hull
+# checks before it relies on one. "rlimits": urunit sets the RLIMIT records of
+# urunit.conf (NOFireAI/urunit#4), which hull run --ulimit writes.
 cat > bundle.json <<EOF
 {
   "schemaVersion": 1,
@@ -146,6 +150,7 @@ cat > bundle.json <<EOF
     "license": "GPL-2.0-only",
     "source": "$KERNEL_SOURCE"
   },
+  "capabilities": ["rlimits"],
   "sources": {
     "urunc": { "repo": "$URUNC_REPO", "ref": "$URUNC_REF" }
   }

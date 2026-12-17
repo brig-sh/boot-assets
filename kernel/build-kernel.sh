@@ -21,7 +21,7 @@
 # so a stock x86 defconfig kernel cannot boot under hvi.
 #
 # Container networking (veth, bridge, conntrack, NAT, both iptables backends,
-# IPv6) is built in for both profiles and both architectures. defconfig makes
+# IPv6) is built in for every profile and both architectures. defconfig makes
 # all of it modular or leaves it out, which in a guest with no modprobe is
 # indistinguishable from the kernel not having it -- see REQUIRED_Y_CONTAINER.
 #
@@ -36,6 +36,10 @@
 #            /dev/mem, /proc/kcore and debugfs. See OFF_MINIMAL_GUEST.
 #   desktop  adds virtio-gpu + USB HID + evdev for a Wayland GUI guest, and
 #            keeps defconfig's hardware drivers. Opt in with PROFILE=desktop.
+#   nested   minimal plus what a guest needs to run VMs of its own: KVM,
+#            vhost-net and vhost-vsock, TUN for their taps, and user
+#            namespaces for a rootless runtime inside. See REQUIRED_Y_NESTED.
+#            Opt in with PROFILE=nested.
 #
 # EXTRA_CONFIG and EXTRA_SRC build a variant on top of a profile. Each takes a
 # colon-separated list of paths; kernel/example is a variant built this way,
@@ -58,7 +62,7 @@
 # turns MODULES off gets what would have been =m dropped, not built in.
 # The inputs of a variant are recorded, with their digests, in $OUT/EXTRA.
 #
-# Both profiles enable BTF (/sys/kernel/btf/vmlinux) for in-guest bpf/CO-RE
+# Every profile enables BTF (/sys/kernel/btf/vmlinux) for in-guest bpf/CO-RE
 # tooling, and the tracing built-ins an eBPF producer attaches to (ftrace,
 # kprobes, the BPF LSM). The DWARF stays in the intermediate vmlinux and is
 # stripped out of the shipped image; MAX_IMAGE_MB guards the regression where
@@ -293,6 +297,17 @@ REQUIRED_Y_ARM64=( PCI PCI_HOST_GENERIC SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONS
 # X86_MPPARSE reads the MP table hvi publishes beside its ACPI tables.
 REQUIRED_Y_X86=( PCI SERIAL_8250 SERIAL_8250_CONSOLE RTC_CLASS RTC_DRV_CMOS
   HYPERVISOR_GUEST PARAVIRT KVM_GUEST X86_X2APIC PVH X86_MPPARSE )
+# Nested virtualization, nested profile only: a guest that runs VMs of its own.
+# KVM gives it /dev/kvm when the VMM exposes the virtualization extensions (EL2
+# on arm64; VMX or SVM on x86_64), and on x86_64 needs the vendor backends too.
+# TUN carries the inner VMs' taps and a rootless runtime's slirp4netns, and
+# USER_NS the rootless runtime itself. hvi, cloud-hypervisor and Firecracker
+# inside reach their agent over a unix socket; QEMU uses vhost-net and
+# vhost-vsock, and urunc requires /dev/vhost-vsock for every container boot.
+# MACVTAP gives the inner VMs macvtap networking. It also selects TAP=y, and
+# VHOST_NET cannot be =y while TAP is =m, as arm64's defconfig leaves it.
+REQUIRED_Y_NESTED=( KVM TUN MACVTAP USER_NS VHOST_NET VHOST_VSOCK )
+REQUIRED_Y_NESTED_X86=( KVM_INTEL KVM_AMD )
 # The GUI stack, desktop profile only.
 REQUIRED_Y_DESKTOP=(
   DRM DRM_VIRTIO_GPU DRM_FBDEV_EMULATION
@@ -373,7 +388,7 @@ else
 fi
 REQUIRED_OFF=( "${OFF_ALL[@]}" )
 case "$PROFILE" in
-  minimal)
+  minimal|nested)
     REQUIRED_Y=( "${REQUIRED_Y[@]}" "${REQUIRED_Y_MINIMAL[@]}" )
     REQUIRED_OFF=( "${REQUIRED_OFF[@]}" "${OFF_MINIMAL_COMMON[@]}" "${OFF_MINIMAL_GUEST[@]}" )
     if [ "$ARCH" = arm64 ]; then
@@ -381,9 +396,13 @@ case "$PROFILE" in
     else
       REQUIRED_OFF=( "${REQUIRED_OFF[@]}" "${OFF_MINIMAL_X86[@]}" )
     fi
+    if [ "$PROFILE" = nested ]; then
+      REQUIRED_Y=( "${REQUIRED_Y[@]}" "${REQUIRED_Y_NESTED[@]}" )
+      [ "$ARCH" = arm64 ] || REQUIRED_Y=( "${REQUIRED_Y[@]}" "${REQUIRED_Y_NESTED_X86[@]}" )
+    fi
     ;;
   desktop) REQUIRED_Y=( "${REQUIRED_Y[@]}" "${REQUIRED_Y_DESKTOP[@]}" ) ;;
-  *) echo "!! unknown PROFILE '$PROFILE' (want: minimal|desktop)" >&2; exit 1 ;;
+  *) echo "!! unknown PROFILE '$PROFILE' (want: minimal|desktop|nested)" >&2; exit 1 ;;
 esac
 
 # ---- variant: EXTRA_CONFIG and EXTRA_SRC ---------------------------------------
@@ -705,10 +724,10 @@ PY
     for sym in $REQUIRED_Y; do
       ./scripts/config --enable "$sym"
     done
-    # The minimal profile drops the physical-machine drivers, and on arm64
-    # every SoC platform the source tree lists.
+    # The minimal and nested profiles drop the physical-machine drivers, and
+    # on arm64 every SoC platform the source tree lists.
     # A platform a variant turns on stays on.
-    if [ "$PROFILE" = minimal ] && [ "$KBUILD_ARCH" = arm64 ]; then
+    if [ "$PROFILE" != desktop ] && [ "$KBUILD_ARCH" = arm64 ]; then
       for sym in $(awk "/^config ARCH_/ {print \$2}" arch/arm64/Kconfig.platforms); do
         case " $REQUIRED_Y " in *" $sym "*) ;; *) REQUIRED_OFF="$REQUIRED_OFF $sym" ;; esac
       done

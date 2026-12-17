@@ -44,7 +44,7 @@ on:
       profile:
         description: "Kernel profile"
         type: choice
-        options: [minimal, desktop]
+        options: [minimal, desktop, nested]
         default: minimal
       push:
         description: "Push to ghcr.io/brig-sh/guest-kernel"

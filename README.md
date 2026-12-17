@@ -142,8 +142,17 @@ input of `build-kernel.yml`:
   `/proc/kcore` and debugfs. tracefs stays, and so do kprobe events.
 - `desktop` is opt-in. It adds virtio-gpu, USB HID and evdev for a Wayland GUI
   guest, and keeps `defconfig`'s hardware drivers.
+- `nested` is opt-in. It is `minimal` plus what a guest needs to run VMs of
+  its own: KVM (with the Intel and AMD backends on x86_64), vhost-net and
+  vhost-vsock, TUN and macvtap, and user namespaces for a rootless runtime
+  inside.
+  `/dev/kvm` appears only when the VMM exposes the virtualization extensions:
+  EL2 on arm64 (Vz with nested virtualization on macOS 15 and an M3 or later,
+  or hvi `--nested-virt`), VMX or SVM on x86_64 (`nested=1` in the host's
+  `kvm_intel` or `kvm_amd`, and `nested=on` in cloud-hypervisor's `--cpus`).
+  With no udev in the guest it is `root:root 0600`.
 
-Both carry container networking, the memory and BPF cgroup controllers,
+All three carry container networking, the memory and BPF cgroup controllers,
 virtio-rng, BTF, and the tracing built-ins an eBPF producer attaches to (the
 function tracer and syscall tracepoints, kprobes, the BPF JIT and the BPF LSM,
 which is also in the boot-time LSM list). Those are inert until a program is

@@ -14,7 +14,7 @@
 
 #? ARCH Guest architecture to build for: arm64 or x86_64 (default: host)
 ARCH    ?= $(shell uname -m | sed -e 's/aarch64/arm64/' -e 's/amd64/x86_64/')
-#? PROFILE Kernel profile: minimal (headless) or desktop (adds the GUI stack)
+#? PROFILE Kernel profile: minimal (headless), desktop (adds the GUI stack) or nested (adds KVM and vhost)
 PROFILE ?= minimal
 #? EXTRA_CONFIG Kernel config fragments applied after PROFILE, colon-separated
 EXTRA_CONFIG ?=

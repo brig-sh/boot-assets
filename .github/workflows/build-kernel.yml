@@ -16,7 +16,8 @@ name: Build kernel
 #
 # - PRs touching the kernel build validate both architectures and push nothing.
 # - A push to main publishes ghcr.io/brig-sh/guest-kernel, signed, unless a
-#   kernel with the same inputs is already there. The tag carries the inputs
+#   kernel with the same inputs is already there. Pushes and pull requests
+#   build the minimal and nested profiles; a dispatch builds the one it names. The tag carries the inputs
 #   hash (kernel/inputs-hash.sh), which is how build-assets.yml finds the
 #   kernel for the tree it bundles, and why a change that does not touch the
 #   kernel builds none. A manual dispatch with push=true does the same.
@@ -89,6 +90,7 @@ jobs:
     runs-on: kvm-dind-2604-amd64
     outputs:
       arches: ${{ steps.pick.outputs.arches }}
+      profiles: ${{ steps.pick.outputs.profiles }}
     steps:
       - id: pick
         run: |
@@ -97,9 +99,16 @@ jobs:
           else
             echo 'arches=["arm64","x86_64"]' >> "$GITHUB_OUTPUT"
           fi
+          # The published profiles: minimal is the default bundle's kernel and
+          # nested the nested bundle's. desktop is built on a dispatch only.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo 'profiles=["${{ inputs.profile }}"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'profiles=["minimal","nested"]' >> "$GITHUB_OUTPUT"
+          fi
 
   build:
-    name: build (${{ matrix.arch }})
+    name: build (${{ matrix.profile }}, ${{ matrix.arch }})
     needs: select
     # Native runner per architecture: build-kernel.sh compiles inside a Debian
     # container for the target platform, so an emulated runner would turn a
@@ -110,6 +119,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(needs.select.outputs.arches) }}
+        profile: ${{ fromJSON(needs.select.outputs.profiles) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -128,7 +138,7 @@ jobs:
         id: tag
         env:
           ARCH: ${{ matrix.arch }}
-          PROFILE: ${{ inputs.profile || 'minimal' }}
+          PROFILE: ${{ matrix.profile }}
           ALLOW_OVERWRITE: ${{ inputs.allow_overwrite && '1' || '0' }}
         run: |
           set -euo pipefail
@@ -149,14 +159,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
-          key: kbuild-${{ matrix.arch }}-${{ inputs.profile || 'minimal' }}-${{ hashFiles('kernel/build-kernel.sh', 'PINS') }}
-          restore-keys: kbuild-${{ matrix.arch }}-${{ inputs.profile || 'minimal' }}-
+          key: kbuild-${{ matrix.arch }}-${{ matrix.profile }}-${{ hashFiles('kernel/build-kernel.sh', 'PINS') }}
+          restore-keys: kbuild-${{ matrix.arch }}-${{ matrix.profile }}-
 
       - name: Build kernel
         if: steps.tag.outputs.exists != 'true'
         env:
           ARCH: ${{ matrix.arch }}
-          PROFILE: ${{ inputs.profile || 'minimal' }}
+          PROFILE: ${{ matrix.profile }}
           OUT: ${{ github.workspace }}/dist
           CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: bash kernel/build-kernel.sh
@@ -165,7 +175,7 @@ jobs:
         if: steps.tag.outputs.exists != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: guest-kernel-${{ matrix.arch }}
+          name: guest-kernel-${{ matrix.profile }}-${{ matrix.arch }}
           path: |
             dist/Image
             dist/bzImage
@@ -179,7 +189,7 @@ jobs:
       - name: Push kernel to GHCR
         if: env.PUBLISH == 'true' && steps.tag.outputs.exists != 'true'
         env:
-          PROFILE: ${{ inputs.profile || 'minimal' }}
+          PROFILE: ${{ matrix.profile }}
           ARCH: ${{ matrix.arch }}
           TAG: ${{ steps.tag.outputs.tag }}
           INPUTS: ${{ steps.tag.outputs.hash }}
@@ -257,7 +267,7 @@ jobs:
       - name: cosign sign the pushed digest
         if: env.PUBLISH == 'true' && steps.tag.outputs.exists != 'true'
         env:
-          PROFILE: ${{ inputs.profile || 'minimal' }}
+          PROFILE: ${{ matrix.profile }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail

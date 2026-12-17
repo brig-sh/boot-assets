@@ -15,6 +15,10 @@ name: Build assets
 # transports so the same image boots under Vz, hvi and QEMU. The push step is
 # what fans one arm64 build out to the darwin-arm64 and linux-arm64 tags.
 #
+# Each build publishes two flavors of bundle with the same initrd: the default
+# one with the minimal kernel, and the nested one, tagged <os>-<arch>-nested,
+# with the nested kernel (KVM and vhost built in, for a guest that runs VMs).
+#
 # - PRs build every bundle and push nothing, which is what catches an initrd
 #   that lost a link to urunit or a urunit built for the wrong arch.
 # - Every change merged to main publishes ghcr.io/brig-sh/boot-assets, signed,
@@ -161,7 +165,7 @@ jobs:
         with:
           cosign-release: v2.5.3
 
-      - name: Fetch the kernel
+      - name: Fetch the kernels
         id: kernel
         env:
           ARCH: ${{ matrix.arch }}
@@ -169,65 +173,82 @@ jobs:
         run: |
           set -euo pipefail
           oras login ghcr.io -u "${{ github.actor }}" -p "${{ github.token }}"
-          mkdir -p "dist/$ARCH"
-
-          # The kernel for this tree: the tag carries the inputs hash, so it
-          # names exactly the kernel these sources build. kernel_tag swaps in
-          # another kernel for a build that publishes nothing.
-          hash="$(./kernel/inputs-hash.sh minimal "$ARCH")"
-          tag="minimal-$ARCH-$KVER-i$hash"
-          if [ -n "$KERNEL_TAG" ]; then
-            if [ "$PUBLISH" = true ]; then
-              echo "ERROR: kernel_tag is for builds with push=false." >&2
-              exit 1
-            fi
-            tag="$KERNEL_TAG"
-          fi
-          if ! digest="$(oras resolve "$REGISTRY/$KERNEL_REPO:$tag" 2>/dev/null)"; then
-            if [ "$PUBLISH" = true ]; then
-              # A push that changed the kernel lands here before the kernel is
-              # published; its publish starts this workflow again.
-              echo "::notice::no kernel $tag yet; the kernel publish will publish the bundle"
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            # A pull request that changes the kernel has no published kernel
-            # for its tree; the initrd is what this build checks, so it takes
-            # the latest kernel from main.
-            echo "::warning::no kernel $tag published; bundling the latest minimal-$ARCH from main"
-            tag="minimal-$ARCH"
-            digest="$(oras resolve "$REGISTRY/$KERNEL_REPO:$tag")"
-          fi
-          echo "kernel $tag: $digest"
-
-          # Verify the signature on the digest, then pull that same digest. The
-          # bundle signed below vouches for this kernel, so a kernel that
-          # build-kernel.yml on main did not sign must not get this far.
-          cosign verify \
-            --certificate-identity-regexp \
-              "^https://github\\.com/brig-sh/boot-assets/\\.github/workflows/build-kernel\\.yml@refs/heads/main$" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            "$REGISTRY/$KERNEL_REPO@$digest" >/dev/null
-          oras pull "$REGISTRY/$KERNEL_REPO@$digest" --output "dist/$ARCH"
-          # The bundle names the kernel the way the runtimes look it up, and a
-          # kernel artifact tagged for the wrong arch would otherwise sail
-          # through and fail at boot.
           if [ "$ARCH" = arm64 ]; then want=Image; else want=bzImage; fi
-          test -s "dist/$ARCH/$want" || {
-            echo "kernel $digest from $tag does not contain $want" >&2
-            ls -l "dist/$ARCH"; exit 1; }
-          echo "kernel $(cat "dist/$ARCH/KVER") ($want, $(stat -c%s "dist/$ARCH/$want") bytes)"
-          # Where the kernel's corresponding source is, as build-kernel.yml
-          # recorded it. push-bundle.sh refuses to publish a bundle without it.
-          source="$(oras manifest fetch "$REGISTRY/$KERNEL_REPO@$digest" |
-            jq -r '.annotations["sh.brig.hull-kernel.source"] // ""')"
-          echo "kernel source: ${source:-none recorded}"
-          {
-            echo "KERNEL_SOURCE=$source"
-            echo "KERNEL_DIGEST=$digest"
-            echo "KERNEL_REF=$REGISTRY/$KERNEL_REPO:$tag"
-            echo "KERNEL_INPUTS=$hash"
-          } >> "$GITHUB_ENV"
+
+          # One kernel per flavor: minimal for the default bundle, nested for
+          # the nested one. Each goes to its own directory with a kernel.env
+          # that the push step reads.
+          flavors=""
+          for profile in minimal nested; do
+            if [ "$profile" = minimal ]; then out="dist/$ARCH"; else out="dist/$ARCH/$profile"; fi
+            mkdir -p "$out"
+
+            # The kernel for this tree: the tag carries the inputs hash, so it
+            # names exactly the kernel these sources build. kernel_tag swaps in
+            # another minimal kernel for a build that publishes nothing.
+            hash="$(./kernel/inputs-hash.sh "$profile" "$ARCH")"
+            tag="$profile-$ARCH-$KVER-i$hash"
+            if [ -n "$KERNEL_TAG" ] && [ "$profile" = minimal ]; then
+              if [ "$PUBLISH" = true ]; then
+                echo "ERROR: kernel_tag is for builds with push=false." >&2
+                exit 1
+              fi
+              tag="$KERNEL_TAG"
+            fi
+            if ! digest="$(oras resolve "$REGISTRY/$KERNEL_REPO:$tag" 2>/dev/null)"; then
+              if [ "$PUBLISH" = true ]; then
+                # A push that changed the kernel lands here before the kernels
+                # are published; their publish starts this workflow again.
+                echo "::notice::no kernel $tag yet; the kernel publish will publish the bundles"
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              # A pull request that changes the kernel has no published kernel
+              # for its tree; the initrd is what this build checks, so it
+              # takes the latest kernel from main. Before the first nested
+              # kernel is published there is none to take, and the pull
+              # request checks the default bundle only.
+              echo "::warning::no kernel $tag published; bundling the latest $profile-$ARCH from main"
+              tag="$profile-$ARCH"
+              if ! digest="$(oras resolve "$REGISTRY/$KERNEL_REPO:$tag" 2>/dev/null)"; then
+                [ "$profile" != minimal ] || { echo "ERROR: no $tag on main" >&2; exit 1; }
+                echo "::warning::no $tag on main either; skipping the $profile bundle"
+                rm -rf "$out"
+                continue
+              fi
+            fi
+            echo "kernel $tag: $digest"
+
+            # Verify the signature on the digest, then pull that same digest.
+            # The bundle signed below vouches for this kernel, so a kernel that
+            # build-kernel.yml on main did not sign must not get this far.
+            cosign verify \
+              --certificate-identity-regexp \
+                "^https://github\\.com/brig-sh/boot-assets/\\.github/workflows/build-kernel\\.yml@refs/heads/main$" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$REGISTRY/$KERNEL_REPO@$digest" >/dev/null
+            oras pull "$REGISTRY/$KERNEL_REPO@$digest" --output "$out"
+            # The bundle names the kernel the way the runtimes look it up, and
+            # a kernel artifact tagged for the wrong arch would otherwise sail
+            # through and fail at boot.
+            test -s "$out/$want" || {
+              echo "kernel $digest from $tag does not contain $want" >&2
+              ls -l "$out"; exit 1; }
+            echo "kernel $(cat "$out/KVER") ($want, $(stat -c%s "$out/$want") bytes)"
+            # Where the kernel's corresponding source is, as build-kernel.yml
+            # recorded it. push-bundle.sh refuses to publish a bundle without it.
+            source="$(oras manifest fetch "$REGISTRY/$KERNEL_REPO@$digest" |
+              jq -r '.annotations["sh.brig.hull-kernel.source"] // ""')"
+            echo "kernel source: ${source:-none recorded}"
+            {
+              echo "KERNEL_SOURCE=$source"
+              echo "KERNEL_DIGEST=$digest"
+              echo "KERNEL_REF=$REGISTRY/$KERNEL_REPO:$tag"
+              echo "KERNEL_INPUTS=$hash"
+            } > "$out/kernel.env"
+            flavors="$flavors $profile"
+          done
+          echo "flavors=${flavors# }" >> "$GITHUB_OUTPUT"
 
       - name: Build urunit
         if: steps.kernel.outputs.skip != 'true'
@@ -241,6 +262,10 @@ jobs:
           ./initrd/build-container-initrd.sh "${{ matrix.arch }}" \
             "dist/${{ matrix.arch }}/container-initrd" \
             "dist/${{ matrix.arch }}/payload"
+          # The nested bundle carries the same initrd.
+          if [ -d "dist/${{ matrix.arch }}/nested" ]; then
+            cp "dist/${{ matrix.arch }}/container-initrd" "dist/${{ matrix.arch }}/nested/"
+          fi
 
       - name: Upload bundle artifact
         if: steps.kernel.outputs.skip != 'true'
@@ -252,6 +277,9 @@ jobs:
             dist/${{ matrix.arch }}/bzImage
             dist/${{ matrix.arch }}/container-initrd
             dist/${{ matrix.arch }}/KVER
+            dist/${{ matrix.arch }}/nested/Image
+            dist/${{ matrix.arch }}/nested/bzImage
+            dist/${{ matrix.arch }}/nested/KVER
           if-no-files-found: error
           retention-days: 14
 
@@ -265,6 +293,7 @@ jobs:
         if: env.PUBLISH == 'true' && steps.kernel.outputs.skip != 'true'
         env:
           ARCH: ${{ matrix.arch }}
+          FLAVORS: ${{ steps.kernel.outputs.flavors }}
           COSIGN_SIGN: "1"
           # Off unless the dispatch asked for it: push-bundle.sh then neither
           # replaces this commit's tag nor moves the version tag.
@@ -279,9 +308,14 @@ jobs:
           fi
           # Start from a clean list: a re-run of this job would otherwise append
           # to the previous run's digests and verify them a second time.
-          rm -f "dist/$ARCH/pushed-digests.txt"
-          for p in $platforms; do
-            ./oci/push-bundle.sh "$p" "dist/$ARCH" "$(cat VERSION)"
+          rm -f "dist/$ARCH/pushed-digests.txt" "dist/$ARCH/nested/pushed-digests.txt"
+          for profile in $FLAVORS; do
+            if [ "$profile" = minimal ]; then dir="dist/$ARCH"; flavor=""; else dir="dist/$ARCH/$profile"; flavor="$profile"; fi
+            for p in $platforms; do
+              # The kernel this flavor carries, as the fetch step recorded it.
+              (set -a; . "$dir/kernel.env"; set +a
+               FLAVOR="$flavor" ./oci/push-bundle.sh "$p" "$dir" "$(cat VERSION)")
+            done
           done
 
       - name: Verify the signatures we just made
@@ -294,12 +328,16 @@ jobs:
           # step that silently produced nothing would otherwise look identical
           # to one that worked, and the first person to find out would be
           # whoever tried to verify a bundle months later.
-          while read -r _platform pinned; do
-            echo ">> verifying $pinned"
-            cosign verify \
-              --certificate-identity-regexp \
-                '^https://github\.com/brig-sh/boot-assets/\.github/workflows/build-assets\.yml@refs/heads/main$' \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              "$pinned" > /dev/null
-          done < "dist/$ARCH/pushed-digests.txt"
+          lists="dist/$ARCH/pushed-digests.txt"
+          [ ! -d "dist/$ARCH/nested" ] || lists="$lists dist/$ARCH/nested/pushed-digests.txt"
+          for list in $lists; do
+            while read -r _platform pinned; do
+              echo ">> verifying $pinned"
+              cosign verify \
+                --certificate-identity-regexp \
+                  '^https://github\.com/brig-sh/boot-assets/\.github/workflows/build-assets\.yml@refs/heads/main$' \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                "$pinned" > /dev/null
+            done < "$list"
+          done
           echo ">> all pushed bundles verify"

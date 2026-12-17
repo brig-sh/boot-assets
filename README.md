@@ -53,6 +53,7 @@ Two properties of that file are contracts, not preferences:
 ghcr.io/brig-sh/boot-assets:<version>-<commit>-<os>-<arch>      immutable, every commit on main
 ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>               immutable, first commit at a version
 ghcr.io/brig-sh/boot-assets:<os>-<arch>                         moving, tracks main
+ghcr.io/brig-sh/boot-assets:<...>-<os>-<arch>-nested            the nested flavor, same three tags
 ghcr.io/brig-sh/guest-kernel:<profile>-<arch>-<kver>-i<inputs>  immutable, one per kernel inputs
 ghcr.io/brig-sh/guest-kernel:<profile>-<arch>                   moving
 ghcr.io/brig-sh/guest-kernel:<profile>-<arch>-<kver>-i<inputs>-source
@@ -78,6 +79,12 @@ The media types (`application/vnd.nofire.hull-assets.*`,
 keys keep the names the runtimes already read.
 
 Platforms are `darwin-arm64`, `linux-arm64` and `linux-amd64`.
+
+Every publish pushes two flavors of each bundle with the same initrd. The
+default one carries the `minimal` kernel. The nested one, tagged with
+`-nested` appended, carries the `nested` kernel, for a guest that runs VMs of
+its own (see [Kernel profiles](#kernel-profiles)). `bundle.json` and the
+`sh.brig.hull-assets.flavor` annotation name the flavor.
 
 `<commit>` is the first seven hex digits of the commit the bundle was built
 from. `<inputs>` is the kernel's inputs hash: a change to the kernel
@@ -132,7 +139,7 @@ mode), fails here rather than in someone's guest.
 `PROFILE` picks the kernel, with `make kernel PROFILE=desktop` or the `profile`
 input of `build-kernel.yml`:
 
-- `minimal` is the default, and the kernel every bundle carries. It is a
+- `minimal` is the default, and the kernel the default bundle carries. It is a
   headless guest with only the virtual hardware a VMM presents. The
   physical-machine drivers `defconfig` builds in are switched off: GPUs, sound,
   USB, HID, Wi-Fi, Ethernet NICs, SATA, laptop platform drivers, and on arm64
@@ -142,7 +149,7 @@ input of `build-kernel.yml`:
   `/proc/kcore` and debugfs. tracefs stays, and so do kprobe events.
 - `desktop` is opt-in. It adds virtio-gpu, USB HID and evdev for a Wayland GUI
   guest, and keeps `defconfig`'s hardware drivers.
-- `nested` is opt-in. It is `minimal` plus what a guest needs to run VMs of
+- `nested` is the kernel of the nested bundle. It is `minimal` plus what a guest needs to run VMs of
   its own: KVM (with the Intel and AMD backends on x86_64), vhost-net and
   vhost-vsock, TUN and macvtap, and user namespaces for a rootless runtime
   inside.

@@ -30,7 +30,7 @@
 # ci/check-pin-coherence.sh holds the two together.
 URUNC_REPO=https://github.com/NOFireAI/urunc_fork
 URUNC_BRANCH=brig
-URUNC_REF=c8f33802c36bf823eca7a54545154f2f922878e7
+URUNC_REF=95438a544c85d4533fe78666a1143a72389dfc19
 
 # NOFireAI/urunit -- the static C binary that is the whole initrd: the early
 # init (/init on every host, including the overlay root on a read-only and a
@@ -43,11 +43,13 @@ URUNC_REF=c8f33802c36bf823eca7a54545154f2f922878e7
 # on top of it: the go/ module urunc and hull import (agentproto,
 # termfilter), one early init, /init, on every host, the host name from
 # /urunc-hostname, a burst of exec connections queued on the agent's
-# listeners, HOME for the application from /etc/passwd as runc sets it, and
-# EMBED, a program built into urunit, which a stock build leaves out.
+# listeners, HOME for the application from /etc/passwd as runc sets it,
+# resource limits from the RLIMIT records of urunit.conf, set for the
+# application and every exec session, and EMBED, a program built into urunit,
+# which a stock build leaves out.
 URUNIT_REPO=https://github.com/NOFireAI/urunit
 URUNIT_BRANCH=nofire
-URUNIT_REF=92c171c0703ded2607c3c37945d4a1e5eb958efd
+URUNIT_REF=0daa33b9a49c831b5691240cef6dcfe23d2630d0
 
 # Guest kernel. 6.18 LTS.
 #
